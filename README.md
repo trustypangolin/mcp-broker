@@ -493,8 +493,9 @@ These are true of the current release (v1.3.0).
   line are not, beyond a "reloaded" line.
 - **The audit log grows without limit** and is not rotated. If it cannot be written, the
   broker logs the error and still runs the call.
-- **Tool classes are a guess from the tool's name.** Names such as `run_script`, `bash` or
-  `pay_invoice` are classed `write`, which the `owner` role allows without asking. Check
+- **Tool classes are a guess from the tool's name.** Names such as `run_script` or `bash`
+  are classed `exec` and `pay_invoice` is `spend`, but a tool that runs code or moves money
+  under a plain name is classed `write`, which the `owner` role allows without asking. Check
   the **Tools** page for each connector and set `tool_classes` or a rule where the guess is
   wrong.
 - **Local connectors inherit the broker's environment variables**, as well as their own

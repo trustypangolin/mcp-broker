@@ -67,7 +67,7 @@ func TestToolTreeContextCost(t *testing.T) {
 	f := newFixture(t, treeBase)
 	f.b.tools = map[string]gateway.ToolList{
 		"aws": {Tools: []gateway.ToolMeta{
-			{Name: "run_script", Bytes: 4000, SummaryBytes: 200},
+			{Name: "put_object", Bytes: 4000, SummaryBytes: 200},
 			{Name: "list_regions", Bytes: 400, SummaryBytes: 80}}},
 		"fake": {Tools: []gateway.ToolMeta{{Name: "old"}}}, // cached by an older broker
 	}
@@ -80,18 +80,18 @@ func TestToolTreeContextCost(t *testing.T) {
 	summary, full := aws["tokens"].(float64), aws["full_tokens"].(float64)
 	// tokens is the default (summary) load; full_tokens a load with every schema.
 	if aws["sized"] != true || summary < 70 || summary > 120 || full < 1100 || full > 1200 ||
-		toolsOf(t, out, "aws")["run_script"]["tokens"] != float64(1000) {
+		toolsOf(t, out, "aws")["put_object"]["tokens"] != float64(1000) {
 		t.Errorf("aws = %v", aws)
 	}
 	if connectorOf(out, "fake")["sized"] != false {
 		t.Error("a tool without a size should mark the connector unsized")
 	}
 
-	f.do("POST", "/ui/api/rules", map[string]any{"role": "owner", "connector": "aws", "tool": "run_script", "action": "deny"}, nil)
+	f.do("POST", "/ui/api/rules", map[string]any{"role": "owner", "connector": "aws", "tool": "put_object", "action": "deny"}, nil)
 	_, out = f.do("GET", "/ui/api/tree?agent=code", nil, nil)
 	aws = connectorOf(out, "aws")
 	if s, fl := aws["tokens"].(float64), aws["full_tokens"].(float64); summary-s != 50 || full-fl != 1000 {
-		t.Errorf("denying run_script: summary %v → %v (want 50 fewer), full %v → %v (want 1000 fewer)", summary, s, full, fl)
+		t.Errorf("denying put_object: summary %v → %v (want 50 fewer), full %v → %v (want 1000 fewer)", summary, s, full, fl)
 	}
 }
 
@@ -113,7 +113,7 @@ func TestToolTree(t *testing.T) {
 	}
 	tools := toolsOf(t, out, "aws")
 	rs := tools["run_script"]
-	// run_script: a write verb by name, so allow; history is desktop's own.
+	// run_script: history counts are desktop's own, not code's.
 	if rs["approved"] != float64(2) || rs["asked"] != float64(2) {
 		t.Fatalf("run_script history = %v", rs)
 	}

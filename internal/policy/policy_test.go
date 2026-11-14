@@ -44,6 +44,56 @@ func TestClassifyName(t *testing.T) {
 	}
 }
 
+// Code execution and payments must not land in write, which owner allows without asking.
+// The second half pins names whose class must not move with these verbs.
+func TestClassifyNameExecAndSpend(t *testing.T) {
+	cases := []struct {
+		name string
+		want config.Class
+	}{
+		{"run_script", config.Exec},
+		{"run_code", config.Exec},
+		{"run_python", config.Exec},
+		{"runShellCommand", config.Exec},
+		{"run_js", config.Exec},
+		{"bash", config.Exec},
+		{"terminal", config.Exec},
+		{"powershell_invoke", config.Exec},
+		{"evaluate", config.Exec},
+		{"browser_evaluate", config.Exec},
+		{"pay_invoice", config.Spend},
+		{"create_payment", config.Spend},
+		{"transfer_funds", config.Spend},
+		{"purchase_credits", config.Spend},
+		{"buy_domain", config.Spend},
+		{"charge_card", config.Spend},
+		{"refund_order", config.Spend},
+		{"checkout_cart", config.Spend},
+		{"payment", config.Spend},
+		{"get_transfer_status", config.Spend}, // strictest non-read verb wins
+
+		{"run_query", config.Write},
+		{"run_report", config.Write},
+		{"run_tests", config.Write},
+		{"git_checkout", config.Write},
+		{"checkout_branch", config.Write},
+		{"list_payments", config.Read},
+		{"get_payment_status", config.Read},
+		{"refresh_data", config.Write}, // "sh" is a whole token only
+		{"imap_send_email", config.External},
+		{"set_cell_formula", config.Write},
+		{"export_slide_to_image", config.Write},
+		{"get_range_values", config.Read},
+		{"delete_worksheet", config.Destructive},
+		{"install_node", config.Exec},
+	}
+	for _, c := range cases {
+		if got := classifyName(c.name); got != c.want {
+			t.Errorf("classifyName(%q) = %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
 func TestClassifyOverridesAndAnnotations(t *testing.T) {
 	yes, no := true, false
 	cn := config.Connector{ToolClasses: map[string]config.Class{"partner_generate": config.Spend, "imap_check_spam": config.Read}}

@@ -35,7 +35,28 @@ func init() {
 	add(config.Destructive, "delete", "remove", "clear", "trash", "purge", "drop", "destroy", "wipe",
 		"reset", "reject", "truncate", "kill", "close", "overwrite", "unprotect")
 	add(config.External, "send", "forward", "reply", "share", "publish", "post", "push", "upload")
-	add(config.Exec, "install", "uninstall", "exec", "execute", "eval", "shell", "spawn", "launch")
+	add(config.Spend, "pay", "purchase", "buy", "charge", "refund", "transfer", "checkout")
+	add(config.Exec, "install", "uninstall", "exec", "execute", "eval", "evaluate", "shell", "spawn",
+		"launch", "bash", "sh", "zsh", "pwsh", "powershell", "terminal")
+}
+
+// runCode marks the objects that turn the write verb "run" into exec: run_script and
+// run_python run code, run_query and run_report do not.
+var runCode = setOf("script", "code", "command", "cmd", "python", "py", "js", "javascript", "shell")
+
+// spendNouns imply spend unless the name only reads: create_payment pays, list_payments
+// does not.
+var spendNouns = setOf("payment", "payments", "payout", "payouts")
+
+// notSpendCheckout marks names where "checkout" is version control, not a purchase.
+var notSpendCheckout = setOf("git", "branch")
+
+func setOf(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
 }
 
 // Classify decides a tool's class: the connector's tool_classes override is authoritative;
@@ -53,20 +74,45 @@ func Classify(cn config.Connector, tool string, ann Annotations) config.Class {
 }
 
 func classifyName(tool string) config.Class {
+	toks := tokens(tool)
+	has := func(set map[string]bool) bool {
+		for _, t := range toks {
+			if set[t] {
+				return true
+			}
+		}
+		return false
+	}
 	var best config.Class
-	sawRead := false
-	for _, tok := range tokens(tool) {
+	raise := func(c config.Class) {
+		if best == "" || c.Rank() > best.Rank() {
+			best = c
+		}
+	}
+	sawRead, sawRun := false, false
+	for _, tok := range toks {
 		c, ok := verbs[tok]
 		if !ok {
 			continue
 		}
-		if c == config.Read {
+		switch {
+		case c == config.Read:
 			sawRead = true
-			continue
+		case tok == "checkout" && has(notSpendCheckout):
+			raise(config.Write)
+		default:
+			if tok == "run" {
+				sawRun = true
+			}
+			raise(c)
 		}
-		if best == "" || c.Rank() > best.Rank() {
-			best = c
-		}
+	}
+	if sawRun && has(runCode) {
+		raise(config.Exec)
+	}
+	// A spend noun beside a non-read verb, or with no verb at all (unknown names are write).
+	if has(spendNouns) && (best != "" || !sawRead) {
+		raise(config.Spend)
 	}
 	switch {
 	case best != "":

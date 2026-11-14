@@ -119,8 +119,8 @@ Sieve change silently reroutes all incoming mail.
 | `write` | Changes local state, reversible or contained | everything not matched elsewhere (unknown verbs land here) |
 | `destructive` | Deletes or overwrites, hard to undo | delete, remove, clear, trash, purge, drop, destroy, wipe, reset, reject, truncate, kill, close, bulk |
 | `external` | Leaves the machine or acts as you to others | send, forward, reply, share, publish, post, push, upload |
-| `spend` | Costs money or paid credits | none (configured per connector only) |
-| `exec` | Runs arbitrary or third-party code | install, uninstall, exec, execute, eval, shell, spawn, launch |
+| `spend` | Costs money or paid credits | pay, purchase, buy, charge, refund, transfer, checkout (not beside git or branch); payment or payout unless the name only reads |
+| `exec` | Runs arbitrary or third-party code | install, uninstall, exec, execute, eval, evaluate, shell, spawn, launch, bash, sh, zsh, pwsh, powershell, terminal; run with script, code, command, cmd, python, py, js, javascript or shell |
 
 Classification, in order:
 
@@ -131,9 +131,13 @@ Classification, in order:
 
 Strictness for picking "strictest": `read` < `write` < `destructive` < `external` < `spend` < `exec`.
 
-The name heuristic is a starting point, not a guarantee. It reads verbs, so a tool that runs
-code or moves money under a plain name is classed `write`: `run_script`, `run_code`, `bash`,
-`evaluate`, `pay_invoice` and `transfer_funds` all are today, and `owner` allows `write`
+Names are split on punctuation and camelCase and each word is matched whole, so `bash` and
+`run_script` are `exec`, `pay_invoice` and `create_payment` are `spend`, while `run_query`,
+`list_payments` and `refresh` are not. A name can hold several verbs; the strictest one that
+is not a read verb wins, so `get_transfer_status` is `spend`.
+
+The name heuristic is a starting point, not a guarantee. A tool that runs code or moves money
+under a name with none of these words is still classed `write`, and `owner` allows `write`
 without asking. Review each connector on the dashboard's **Tools** page and correct the
 class with `tool_classes`, or add a rule or a floor.
 
