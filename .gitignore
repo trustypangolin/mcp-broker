@@ -1,11 +1,31 @@
+# Build output
 /dist/
 /bin/
+/release/
 *.exe
 *.test
 *.out
 coverage.*
+
+# Secrets and runtime state
 tokens.yaml
 *.token
 audit.jsonl
 .env*
-/release/
+
+# Private working notes: this repo is public, and these hold machine details
+# and unreleased security findings. Kept locally, never committed.
+/HANDOFF.md
+/PLAN.md
+
+# Local tool and editor state
+.claude/
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
