@@ -6,11 +6,13 @@ meta-tools, lazy-loads downstream servers on demand, and decides per agent which
 tools are visible and which calls need approval. A Windows tray app hosts the broker and its
 settings.
 
-- Spec: [docs/SPEC.md](docs/SPEC.md)
 - Permissions, agents and roles: [docs/PERMISSIONS.md](docs/PERMISSIONS.md)
+- Original design brief, and where the build departs from it: [docs/SPEC.md](docs/SPEC.md)
 
-Status: stable since v1.0.0. Website: https://mcpbroker.aimodel.au. License: Business Source
-License 1.1, free for use on a single machine (see [License](#license)).
+Status: stable on a single machine since v1.0.0. Sharing one broker across an office
+network works, but read [Known limits](#known-limits) first. Website:
+https://mcpbroker.aimodel.au. License: Business Source License 1.1, free for use on a single
+machine (see [License](#license)).
 
 ## Quick start (Windows)
 
@@ -475,13 +477,46 @@ mcp-broker client-config vscode --http         # .vscode/mcp.json over HTTP
 mcp-broker client-config claude-code --agent wsl --wsl   # Claude Code inside WSL
 ```
 
+## Known limits
+
+These are true of the current release (v1.3.0).
+
+- **No TLS unless you set it up.** With LAN access on and no `server.tls` certificate,
+  agent tokens and the dashboard sign-in cross the network unencrypted. Use it on a network
+  you trust, or put certificates in `server.tls`.
+- **One admin token, no user accounts.** Everyone who signs in to the dashboard uses the
+  same admin token. Settings pages are limited to `dashboard.admin_from` (this PC by
+  default); approvals can be answered from any allowed address. The audit log records the
+  channel that answered an approval (tray, dashboard, the app), not a person.
+- **Settings changes are not in the audit log.** Tool calls, approvals and refused
+  connections are. Token, role and connector changes made from the dashboard or the command
+  line are not, beyond a "reloaded" line.
+- **The audit log grows without limit** and is not rotated. If it cannot be written, the
+  broker logs the error and still runs the call.
+- **Tool classes are a guess from the tool's name.** Names such as `run_script`, `bash` or
+  `pay_invoice` are classed `write`, which the `owner` role allows without asking. Check
+  the **Tools** page for each connector and set `tool_classes` or a rule where the guess is
+  wrong.
+- **Local connectors inherit the broker's environment variables**, as well as their own
+  `env` and `env_file`. Don't start the broker from a shell that holds secrets a connector
+  shouldn't see.
+- **`match.process` works on Windows only**, and only for agents on the same PC. Agents
+  elsewhere are checked by token and `match.from`.
+- **Shared connectors share one login.** Every agent that uses a connector acts as the
+  account that connector is signed in to.
+- **Only tools are passed through.** A server's MCP resources and prompts are not, and SSE
+  servers aren't supported.
+- **Release files are not code-signed.** Windows may warn on first run, and the updater's
+  checksum is not a signature (see [Updates](#updates)).
+- **`approvals.notify: [ntfy]` is accepted but does nothing yet.**
+
 ## Building
 
 ```
 go build ./cmd/mcp-broker
 go build -ldflags "-H windowsgui" ./cmd/mcp-broker-tray
 go test ./...
-bash scripts/package.sh v0.1.0   # release archives into ./release
+bash scripts/package.sh v1.3.1   # release archives into ./release
 ```
 
 Pushing a `v*` tag runs the same script in GitHub Actions and publishes a release.

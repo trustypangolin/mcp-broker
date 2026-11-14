@@ -1,7 +1,9 @@
 # Permissions, agents and roles
 
-Status: accepted 2026-10-26. The default config that implements this lives in
-[examples/broker.yaml](../examples/broker.yaml).
+Status: accepted 2026-10-26; checked against the code at v1.3.0 on 2026-11-15. The default
+config that implements this lives in [examples/broker.yaml](../examples/broker.yaml).
+Where the code does less than this model says, the text says so; the list is under
+[Not yet enforced](#not-yet-enforced).
 
 ## Model in one paragraph
 
@@ -21,16 +23,20 @@ Strictness order: `allow` < `approve` < `deny`.
 
 ## 1. Network gate
 
-- The broker listens on `0.0.0.0:8765` (MCP at `/mcp`, dashboard at `/ui`).
-- `server.allowed_sources` is a CIDR allowlist checked before anything else. The default
-  covers loopback, RFC 1918 private ranges, the Tailscale CGNAT range and IPv6 ULA/link-local.
-  Anything else gets a TCP-level reject and an audit entry.
+- The broker listens on `127.0.0.1:8765` by default (MCP at `/mcp`, the HTTP API at
+  `/api/v1`, dashboard at `/ui`). **Allow LAN and WSL access** in the tray, or
+  `server.listen: 0.0.0.0:8765`, opens it to other machines.
+- `server.allowed_sources` is a CIDR allowlist checked before anything else. With nothing
+  set it is loopback only; the starter and example configs list loopback, RFC 1918 private
+  ranges, the Tailscale CGNAT range and IPv6 ULA/link-local. Anything else gets HTTP 403
+  and an audit entry (at most one a minute per source and reason).
 - Any connection from a non-loopback address must present a valid agent token. There is no
   anonymous LAN access.
 - The tray app creates the Windows Firewall inbound rule for the **Private** network profile
   only, so the port is closed when the laptop is on a Public network (café, hotel).
-- TLS is optional (`server.tls`). Without it, tokens cross the LAN in clear text, which is
-  acceptable on a trusted home network but worth knowing.
+- TLS is optional (`server.tls`, your own certificate and key). Without it, agent tokens,
+  the admin token and the dashboard cookie cross the LAN in clear text. That is acceptable
+  on a trusted home network and not on an office network or across sites.
 
 ## 2. Agent identification
 
@@ -57,8 +63,10 @@ Tokens:
   <agent> --save`), so client configs like `claude_desktop_config.json` never contain a token.
   Revoking the agent deletes that file. From WSL the shim
   reads `MCP_BROKER_TOKEN` or `~/.config/mcp-broker/token`.
-- Rotation and revocation happen from the tray; revocation takes effect on the next request and
-  closes open sessions for that agent.
+- Tokens are created and revoked from the dashboard or `mcp-broker token`. Revocation takes
+  effect on the agent's next request (every request is checked against `tokens.yaml`, which
+  is re-read within a second of changing). Tokens have no expiry, and there is no rotate
+  command: create a new one, then revoke the old one.
 
 A process match passes if any process in the caller's parent chain matches. Claude Code
 running inside VS Code has both `claude.exe` and `Code.exe` in its chain, so it passes either
@@ -123,6 +131,12 @@ Classification, in order:
 
 Strictness for picking "strictest": `read` < `write` < `destructive` < `external` < `spend` < `exec`.
 
+The name heuristic is a starting point, not a guarantee. It reads verbs, so a tool that runs
+code or moves money under a plain name is classed `write`: `run_script`, `run_code`, `bash`,
+`evaluate`, `pay_invoice` and `transfer_funds` all are today, and `owner` allows `write`
+without asking. Review each connector on the dashboard's **Tools** page and correct the
+class with `tool_classes`, or add a rule or a floor.
+
 ## 5. Global floors
 
 `policy.floors` are rules that apply to every agent, and that can only tighten the role's
@@ -140,7 +154,8 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
 - `kill_foreign` (stopping a process the broker did not start) → at least `approve`.
 - Secret redaction everywhere (env values, tokens, `headers` of HTTP connectors). HTTP
   connector header values are always treated as secret, whatever their name.
-- Every decision is audited, including denials and invisible-connector probes.
+- Every tool-call decision is audited, including denials and invisible-connector probes.
+  Changes to the broker's own settings are not (see [Not yet enforced](#not-yet-enforced)).
 
 ## 7. Approval channels and trust
 
@@ -153,13 +168,19 @@ lists the channels its approvals may use:
 | `elicitation` | The calling client's UI. Only trusted for interactive host apps. |
 | `tray` | Notification from the tray app; clicking it (or the icon) asks Approve / Deny |
 | `dashboard` | `/ui/approvals`, including from the phone |
-| `ntfy` | Push notification linking to the dashboard |
+| `ntfy` | Push notification linking to the dashboard. Accepted in config, not implemented yet |
 
 Defaults: `owner` agents use `[elicitation, tray, dashboard]`. Every other agent uses
 `[tray, dashboard]`, so a WSL or container agent can never approve itself.
 
 The first decision wins, the timeout (`approvals.timeout`, default 120 s) denies, and an
-approval covers that one call only (no "approve for session" in v0.1).
+approval covers that one call only: it is bound to the agent, the tool and a hash of the
+exact arguments. There is no "approve for session". **Approve + always allow** on the
+dashboard writes an allow rule for that tool into the role instead. The approval prompt
+shows the first 300 characters of the arguments.
+
+Everyone who answers on the dashboard has signed in with the same admin token, so the audit
+log records the channel that answered, not a person.
 
 Waiting: a call answered outside the client blocks for `approvals.wait` (default 25 s), then
 returns `pending_approval` with `retry_after_seconds` (`approvals.check_every`, default 15 s)
@@ -174,9 +195,28 @@ The broker keeps per-agent request routing, so elicitations, progress notificati
 cancellations go back to the agent that made the call. Connectors that hold per-user state can
 set `instance: per_agent`.
 
+Either way the connector uses one set of credentials (its `env`, headers or OAuth sign-in):
+every agent that can call it acts as that one account. The role decides who may call it, not
+whose account is used.
+
+## Not yet enforced
+
+Checked against v1.3.0.
+
+- **Process matching** (`match.process`) works on Windows for loopback connections only.
+  On Linux and macOS an agent with process conditions is refused.
+- **Audit of settings changes.** Token, role, agent, connector and rule changes from the
+  dashboard or CLI write no audit entry beyond "reloaded".
+- **Audit on failure.** If the audit file cannot be written, the error is logged and the
+  call still runs.
+- **Environment isolation.** Local connectors inherit the broker's own environment
+  variables in addition to their `env` and `env_file`.
+- **Failed sign-in throttling.** Wrong tokens are refused and audited, not rate-limited.
+- **Named approvers.** See section 7.
+
 ## Open items
 
-- Argument conditions in rules (e.g. allow `sieve_put_script` when `dryRun: true`). Useful,
-  deferred past v0.1.
+- Argument conditions in rules (e.g. allow `sieve_put_script` when `dryRun: true`).
 - Per-agent rate limits.
 - "Approve for N minutes" grants.
+- Detecting a tool whose description or schema changed after it was allowed.

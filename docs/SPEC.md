@@ -1,5 +1,25 @@
 # mcp-broker
 
+> **Status: the original brief (October 2026), kept for the reasoning behind the design.**
+> It is not a description of the current product. For that, read [README](../README.md) and
+> [PERMISSIONS.md](PERMISSIONS.md). The audit field tables below are current.
+>
+> **Where the build (v1.3.0) departs from this brief:**
+>
+> | Brief | As built |
+> |---|---|
+> | Non-goal: "No remote multi-user service. Single user, local machine" | The paid tier is one broker shared over a LAN or WAN. The single-user design has not been reworked for it yet (see README, Known limits) |
+> | Stdio MCP server, HTTP optional | One Streamable HTTP server on `:8765`; clients connect through a stdio shim (`mcp-broker connect`) |
+> | One global `policy:` with `default` and `rules` | Agents, roles, tool classes, floors and hard guards (PERMISSIONS.md). `policy:` holds only `floors` |
+> | Twelve meta-tools | Eight: `list_connectors`, `load_connector`, `describe_tool`, `call_tool`, `unload_connector`, `approval_status`, `list_profiles`, `profile` |
+> | `load_connector` returns every schema | One line per tool by default; `describe_tool` gives one schema; `detail: full` gives all |
+> | Dashboard with `html/template` and htmx | Embedded plain JavaScript single page; cookie session after a one-time code or the admin token |
+> | `dashboard.listen` and `approvals.channels` config keys | `server.listen`, `dashboard.admin_from`, and `approvals:` per agent |
+> | goreleaser; signing and notarisation | `scripts/package.sh`; nothing is signed |
+> | ntfy notifier first | Config accepts it; not implemented |
+> | `detach: true` profiles; native `<connector>__<tool>` tools | Not implemented |
+> | Not in the brief | HTTP API `/api/v1`, generated skills, OAuth connectors, importer, AWS profiles, Windows tray app, self-update |
+
 A single Go binary that sits between Claude and local MCP servers and desktop apps. It keeps Claude's context small by exposing a handful of meta-tools, lazy-loads downstream MCP servers on request, and supervises long-running local processes (ComfyUI, ai-toolkit, OneTrainer) with visible plans, approvals and reliable shutdown.
 
 Targets Windows, Linux and macOS (amd64 and arm64) from one codebase.
