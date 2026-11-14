@@ -377,6 +377,12 @@ func (g *Gateway) loadable(ctx context.Context, id identity.Identity, name strin
 		return nil, textResult(true, "unknown connector %q", name)
 	}
 	d, _ := g.conn(name, id.Agent)
+	if !d.loaded() {
+		// Starting a connector runs a process; its process_start record must be writable.
+		if res := g.auditBlocked("loading " + name); res != nil {
+			return nil, res
+		}
+	}
 	start := time.Now()
 	wasLoaded := d.loaded()
 	if err := d.ensure(ctx); err != nil {
@@ -1028,12 +1034,13 @@ func argsPreview(raw json.RawMessage) string {
 
 // auditBlocked returns the error result for an action the broker can't audit, or nil when
 // it may go ahead: the log is writable (after one reopen) or audit.on_error is continue.
+// The reopen is tried in both modes, so continue recovers from a stale file handle too.
 func (g *Gateway) auditBlocked(what string) *mcp.CallToolResult {
-	if g.opts.Audit == nil || g.st().cfg.Audit.OnError == config.AuditContinue {
+	if g.opts.Audit == nil {
 		return nil
 	}
 	err := g.opts.Audit.Ready()
-	if err == nil {
+	if err == nil || g.st().cfg.Audit.OnError == config.AuditContinue {
 		return nil
 	}
 	g.log.Error("refused: audit log can't be written", "action", what, "err", err)

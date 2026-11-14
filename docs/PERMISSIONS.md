@@ -160,11 +160,13 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
   connector header values are always treated as secret, whatever their name.
 - Every tool-call decision is audited, including denials and invisible-connector probes.
   Changes to the broker's own settings are not (see [Not yet enforced](#not-yet-enforced)).
-- Once an audit write has failed, tool calls and profile actions are refused until the log
-  can be written again. Before each one the broker reopens the file and writes a `health`
+- Once an audit write has failed, an agent's `call_tool` and `profile` calls are refused
+  until the log can be written again, and so is any meta-tool call that would start a
+  connector. Profile actions run from the dashboard or the CLI are not gated. Before each one the broker reopens the file and writes a `health`
   line saying so. It goes ahead only if that line is written, so a full disk keeps refusing.
   The call that was running when the write failed has already run, and its record is lost.
-  `audit.on_error: continue` runs calls unaudited instead (the default is `refuse`). The
+  `audit.on_error: continue` runs calls unaudited instead (the default is `refuse`), and
+  still reopens the log once it can be written. The
   dashboard header and `mcp-broker status` show when the log is failing.
 
 ## 7. Approval channels and trust

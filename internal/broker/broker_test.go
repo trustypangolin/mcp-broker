@@ -244,6 +244,10 @@ func TestStatus(t *testing.T) {
 	if len(st.Connectors) != 1 || !st.Connectors[0].Loaded || st.Connectors[0].Tools == 0 || st.Connectors[0].PID == 0 {
 		t.Fatalf("status: %+v", st.Connectors)
 	}
+	// The zero value reads as failing, so this catches the field not being filled in.
+	if !st.Audit.OK || st.Audit.Path == "" || !st.Audit.Refuse {
+		t.Errorf("audit status: %+v", st.Audit)
+	}
 	if !f.b.Unload("fake") || f.b.Status().Connectors[0].Loaded {
 		t.Fatal("unload did not take")
 	}

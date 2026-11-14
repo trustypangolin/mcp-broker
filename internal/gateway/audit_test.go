@@ -118,6 +118,33 @@ func TestAuditFailureContinue(t *testing.T) {
 	if hl := h.gw.AuditHealth(); hl.OK || hl.Refuse {
 		t.Errorf("health = %+v", hl)
 	}
+
+	// continue still reopens the log once it can be written, rather than staying unaudited.
+	if err := os.Remove(h.audit); err != nil {
+		t.Fatal(err)
+	}
+	h.callFake("get_echo", map[string]any{"text": "three"})
+	data, _ := os.ReadFile(h.audit)
+	if !strings.Contains(string(data), "audit log reopened") || len(h.toolCalls()) != 1 || !h.gw.AuditHealth().OK {
+		t.Errorf("continue did not recover:\n%s", data)
+	}
+}
+
+// Loading a connector starts a process, so it is refused too, before anything runs.
+func TestAuditFailureRefusesLoad(t *testing.T) {
+	h, _ := auditHarness(t, "")
+	h.breakAudit()
+	for _, tool := range []string{"load_connector", "describe_tool"} {
+		out, isErr := h.call(tool, map[string]any{"name": "fake", "connector": "fake", "tool": "get_echo"})
+		if !isErr || !strings.Contains(out, "audit log can't be written") {
+			t.Errorf("%s with a broken audit log = %q; want refused", tool, out)
+		}
+	}
+	for _, c := range h.gw.Connectors() {
+		if c.Loaded {
+			t.Errorf("%s was started", c.Key)
+		}
+	}
 }
 
 // A profile start is refused before anyone is asked to approve it, and nothing starts.
