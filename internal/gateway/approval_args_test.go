@@ -40,7 +40,8 @@ func TestApprovalShowsFullArguments(t *testing.T) {
 	if strings.Contains(e.Args+e.Summary, secret) {
 		t.Error("secret reached the approval")
 	}
-	if !strings.Contains(e.Summary, "(cut; the dashboard shows all of it)") || len(e.Summary) > 500 {
+	// The cut note comes before the preview, inside the tray balloon's ~255 characters.
+	if i := strings.Index(e.Summary, "Arguments (cut; the dashboard shows all of them): "); i < 0 || i > 150 || len(e.Summary) > 500 {
 		t.Errorf("summary is %d bytes: %q", len(e.Summary), e.Summary)
 	}
 }

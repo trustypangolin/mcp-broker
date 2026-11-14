@@ -138,6 +138,7 @@ func (q *Queue) expire(id string) {
 		return
 	}
 	e.Status, e.DecidedAt = Expired, q.now().UTC()
+	e.Args = "" // only the approver reads it; decided entries are kept a while for history
 	close(e.done)
 	snap := e.Entry
 	q.mu.Unlock()
@@ -168,6 +169,7 @@ func (q *Queue) Decide(id string, approve bool, ch config.Channel) (Entry, error
 		e.Status = Approved
 	}
 	e.Channel, e.DecidedAt = ch, q.now().UTC()
+	e.Args = "" // only the approver reads it; decided entries are kept a while for history
 	close(e.done)
 	snap := e.Entry
 	q.mu.Unlock()

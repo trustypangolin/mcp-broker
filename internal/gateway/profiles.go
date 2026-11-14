@@ -211,7 +211,7 @@ func (g *Gateway) gate(ctx context.Context, req *mcp.CallToolRequest, id identit
 		res, ch, outcome := g.approveFor(ctx, req, id, approvalSpec{
 			plan: approval.Plan{
 				Kind: "profile." + action, Agent: id.Agent, Profile: a.Name, Action: action, ArgsHash: pl.Hash,
-				Summary: g.red.String(summary), Detail: pl.Text(), Reason: dec.Reason,
+				Summary: g.red.String(summary), Detail: g.red.String(pl.Text()), Reason: dec.Reason,
 			},
 			approvalID: a.ApprovalID,
 			label:      action + " " + a.Name,

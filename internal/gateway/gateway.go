@@ -1061,7 +1061,8 @@ func (g *Gateway) approvalArgs(raw json.RawMessage) (full, preview string) {
 	}
 	preview = g.red.String(strings.Join(strings.Fields(compact.String()), " "))
 	if len(preview) > maxArgsPreview {
-		preview = cutUTF8(preview, maxArgsPreview) + "… (cut; the dashboard shows all of it)"
+		// The note goes first: the tray's balloon holds about 255 characters and cuts the rest.
+		return full, "Arguments (cut; the dashboard shows all of them): " + cutUTF8(preview, maxArgsPreview) + "…"
 	}
 	return full, "Arguments: " + preview
 }
