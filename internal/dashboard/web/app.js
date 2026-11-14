@@ -426,6 +426,8 @@ pages.approvals = async (main) => {
         e.connector && [" · ", e.connector, "/", e.tool],
         e.class && [" · class ", h("span", { class: "pill approve" }, e.class)]),
       e.reason && h("div", { class: "hint" }, e.reason),
+      e.args && expandable(e.id + ":args", "Arguments (" + fmtBytes(new TextEncoder().encode(e.args).length) + ")", e.args),
+      e.detail && expandable(e.id + ":plan", "Plan", e.detail),
       h("div", { class: "row", style: "margin-top:10px" },
         h("button", { class: "approve", onclick: (ev) => decide(ev.target, e.id, true) }, "Approve"),
         me.admin && e.kind === "tool.call" && h("button", {
@@ -464,6 +466,20 @@ pages.approvals = async (main) => {
   tickCountdowns();
   if (cards.length) pageTimer = setInterval(tickCountdowns, 1000);
 };
+
+// expandable is a collapsible block of text (textContent, never HTML) that stays open
+// when the page redraws, so a new approval arriving doesn't close what someone is reading.
+const openBlocks = new Set();
+function expandable(key, label, text) {
+  const d = h("details", { class: "args", open: openBlocks.has(key) },
+    h("summary", {}, label), h("pre", { class: "args-text" }, text));
+  d.addEventListener("toggle", () => { if (d.open) openBlocks.add(key); else openBlocks.delete(key); });
+  return d;
+}
+
+function fmtBytes(n) {
+  return n < 1024 ? n + " B" : (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB";
+}
 
 async function decide(btn, id, approve) {
   await run(btn, async () => {

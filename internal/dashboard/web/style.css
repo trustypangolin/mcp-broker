@@ -145,6 +145,9 @@ header .brand { flex: 0 0 auto; }
 .fold-head > .seg { margin-left: auto; }
 
 /* client config dialog */
+details.args { margin-top: 8px; }
+details.args > summary { cursor: pointer; color: var(--muted); }
+pre.args-text { max-height: 50vh; overflow: auto; word-break: normal; overflow-wrap: anywhere; }
 pre.snippet { max-height: 42vh; overflow: auto; white-space: pre; word-break: normal; user-select: all; }
 
 /* skills dialog: connector tree */

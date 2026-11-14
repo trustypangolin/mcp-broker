@@ -197,8 +197,15 @@ Defaults: `owner` agents use `[elicitation, tray, dashboard]`. Every other agent
 The first decision wins, the timeout (`approvals.timeout`, default 120 s) denies, and an
 approval covers that one call only: it is bound to the agent, the tool and a hash of the
 exact arguments. There is no "approve for session". **Approve + always allow** on the
-dashboard writes an allow rule for that tool into the role instead. The approval prompt
-shows the first 300 characters of the arguments.
+dashboard writes an allow rule for that tool into the role instead.
+
+What the approver sees of the arguments: the dashboard card has an **Arguments** block with
+all of them, pretty-printed, up to 64 KB (past that it says it was cut and how large they
+were). The tray notification and the client's own approval prompt show the first 300
+characters on one line, and say when they are cut. In every view, known secret values (env
+values, tokens, header values the broker holds) are shown as `<redacted>`, even when JSON
+escaped them. Argument names are not hidden. A `key` or `token` an agent sends is shown
+unless its value is one of those secrets. The approval binds the full arguments either way.
 
 Everyone who answers on the dashboard has signed in with the same admin token, so the audit
 log records the channel that answered, not a person.

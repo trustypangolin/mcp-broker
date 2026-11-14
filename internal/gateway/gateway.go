@@ -4,6 +4,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -803,10 +805,12 @@ func (g *Gateway) truncate(res *mcp.CallToolResult) *mcp.CallToolResult {
 // proceed; otherwise outcome is the audit outcome and res says why not (denied, expired, or
 // pending with an approval id).
 func (g *Gateway) approve(ctx context.Context, req *mcp.CallToolRequest, id identity.Identity, dec policy.Decision, a callArgs, argsHash string) (res *mcp.CallToolResult, ch config.Channel, outcome string) {
+	full, preview := g.approvalArgs(a.Arguments)
 	return g.approveFor(ctx, req, id, approvalSpec{
 		plan: approval.Plan{
 			Kind: "tool.call", Agent: id.Agent, Connector: a.Connector, Tool: a.Tool, Class: string(dec.Class), ArgsHash: argsHash,
-			Summary: g.red.String(fmt.Sprintf("%s wants to call %s/%s (%s). %s", id.Agent, a.Connector, a.Tool, dec.Class, argsPreview(a.Arguments))),
+			Summary: g.red.String(fmt.Sprintf("%s wants to call %s/%s (%s). %s", id.Agent, a.Connector, a.Tool, dec.Class, preview)),
+			Args:    full,
 			Reason:  dec.Reason,
 		},
 		approvalID: a.ApprovalID,
@@ -1018,18 +1022,78 @@ func supportsElicitation(req *mcp.CallToolRequest) bool {
 	return caps != nil && caps.Elicitation != nil
 }
 
-// argsPreview is a short, single-line view of arguments for approval prompts. It is
-// redacted by the caller; long values are cut so a prompt stays readable.
-func argsPreview(raw json.RawMessage) string {
+// Approval argument views: the dashboard card shows up to maxArgsView of the arguments; the
+// tray and elicitation prompts show maxArgsPreview on one line.
+const (
+	maxArgsView    = 64 << 10
+	maxArgsPreview = 300
+)
+
+// approvalArgs renders a call's arguments for the human approving it: full is redacted,
+// pretty-printed JSON capped at maxArgsView with a marker saying it was cut; preview is a
+// one-line form for prompts that can't show more. Secrets are redacted in each decoded
+// string, so a value JSON had to escape (quotes, backslashes, non-ASCII) can't slip past.
+func (g *Gateway) approvalArgs(raw json.RawMessage) (full, preview string) {
 	if len(raw) == 0 || string(raw) == "null" || string(raw) == "{}" {
-		return "No arguments."
+		return "", "No arguments."
 	}
-	s := strings.Join(strings.Fields(string(raw)), " ")
-	const max = 300
-	if len(s) > max {
-		s = s[:max] + "…"
+	var compact, pretty bytes.Buffer
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // keep numbers as the agent sent them
+	var v any
+	if dec.Decode(&v) == nil {
+		v = g.redactValue(v)
+		enc := json.NewEncoder(&compact)
+		enc.SetEscapeHTML(false)
+		enc.Encode(v)
+		enc = json.NewEncoder(&pretty)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		enc.Encode(v)
+	} else { // not JSON: show it as text
+		compact.WriteString(g.red.String(string(raw)))
+		pretty.WriteString(g.red.String(string(raw)))
 	}
-	return "Arguments: " + s
+	// A secret split across values or keys is still caught on the whole text.
+	full = g.red.String(strings.TrimSpace(pretty.String()))
+	if len(full) > maxArgsView {
+		full = cutUTF8(full, maxArgsView) + fmt.Sprintf("\n… cut: showing the first %d KB of %d KB.", maxArgsView>>10, (len(full)+1023)>>10)
+	}
+	preview = g.red.String(strings.Join(strings.Fields(compact.String()), " "))
+	if len(preview) > maxArgsPreview {
+		preview = cutUTF8(preview, maxArgsPreview) + "… (cut; the dashboard shows all of it)"
+	}
+	return full, "Arguments: " + preview
+}
+
+// redactValue redacts known secrets in every string of a decoded JSON value, keys included.
+func (g *Gateway) redactValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return g.red.String(x)
+	case []any:
+		for i := range x {
+			x[i] = g.redactValue(x[i])
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[g.red.String(k)] = g.redactValue(val)
+		}
+		return out
+	}
+	return v
+}
+
+// cutUTF8 is s cut to at most n bytes without splitting a character.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // auditBlocked returns the error result for an action the broker can't audit, or nil when

@@ -28,21 +28,24 @@ const (
 // Plan describes what will happen if approved. Every field is safe to show the user: callers
 // redact before submitting.
 type Plan struct {
-	ID        string           `json:"id"`
-	Kind      string           `json:"kind"` // "tool.call", "profile.start", ...
-	Agent     string           `json:"agent"`
-	Connector string           `json:"connector,omitempty"`
-	Tool      string           `json:"tool,omitempty"`
-	Profile   string           `json:"profile,omitempty"`
-	Action    string           `json:"action,omitempty"`
-	Class     string           `json:"class,omitempty"`
-	ArgsHash  string           `json:"args_hash,omitempty"`
-	Summary   string           `json:"summary"`
-	Detail    string           `json:"detail,omitempty"` // the full plan, for profile actions
-	Reason    string           `json:"reason"`
-	Channels  []config.Channel `json:"channels"`
-	Created   time.Time        `json:"created"`
-	Expires   time.Time        `json:"expires"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // "tool.call", "profile.start", ...
+	Agent     string `json:"agent"`
+	Connector string `json:"connector,omitempty"`
+	Tool      string `json:"tool,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	Action    string `json:"action,omitempty"`
+	Class     string `json:"class,omitempty"`
+	ArgsHash  string `json:"args_hash,omitempty"`
+	Summary   string `json:"summary"`
+	Detail    string `json:"detail,omitempty"` // the full plan, for profile actions
+	// Args is a tool call's arguments for the approver: redacted, pretty-printed JSON, at
+	// most 64 KB with a note when cut. Summary holds a one-line preview for small prompts.
+	Args     string           `json:"args,omitempty"`
+	Reason   string           `json:"reason"`
+	Channels []config.Channel `json:"channels"`
+	Created  time.Time        `json:"created"`
+	Expires  time.Time        `json:"expires"`
 }
 
 // Entry is a plan and its current state.
