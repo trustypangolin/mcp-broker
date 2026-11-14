@@ -21,9 +21,11 @@ import (
 	"time"
 
 	"github.com/trustypangolin/mcp-broker/internal/approval"
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/gateway"
 	"github.com/trustypangolin/mcp-broker/internal/identity"
+	"github.com/trustypangolin/mcp-broker/internal/redact"
 	"github.com/trustypangolin/mcp-broker/internal/server"
 	"github.com/trustypangolin/mcp-broker/internal/skillgen"
 	"github.com/trustypangolin/mcp-broker/internal/supervisor"
@@ -49,6 +51,7 @@ type backend struct {
 	reloads int
 	sup     *supervisor.Supervisor
 	tools   map[string]gateway.ToolList
+	aud     *audit.Log
 }
 
 func (b *backend) Config() *config.Config { b.mu.Lock(); defer b.mu.Unlock(); return b.cfg }
@@ -70,6 +73,7 @@ func (b *backend) Status() server.Status      { return server.Status{Version: "t
 func (b *backend) Unload(string) bool         { return false }
 func (b *backend) Approvals() *approval.Queue { return b.q }
 func (b *backend) Tokens() *identity.Store    { return b.tokens }
+func (b *backend) AuditLog() *audit.Log       { return b.aud }
 func (b *backend) AdminToken() string         { return "admintoken" }
 func (b *backend) Logger() *slog.Logger       { return slog.New(slog.DiscardHandler) }
 func (b *backend) Discover(_ context.Context, name, _ string) (gateway.ToolList, error) {
@@ -134,7 +138,12 @@ func newFixture(t *testing.T, text string) *fixture {
 		t.Fatal(err)
 	}
 	store, _ := identity.OpenStore(cfg.Server.TokensFile)
-	b := &backend{path: path, cfg: cfg, q: approval.NewQueue(time.Minute), tokens: store}
+	aud, err := audit.Open(cfg.Audit.Path, redact.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { aud.Close() })
+	b := &backend{path: path, cfg: cfg, q: approval.NewQueue(time.Minute), tokens: store, aud: aud}
 	d := New(b)
 	mux := http.NewServeMux()
 	d.Mount(mux)

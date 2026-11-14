@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/trustypangolin/mcp-broker/internal/approval"
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/gateway"
 	"github.com/trustypangolin/mcp-broker/internal/identity"
@@ -51,6 +52,8 @@ type Backend interface {
 	BrokerContextBytes(agent string) int
 	// AgentSkills gathers agent's connectors for skills (starting them).
 	AgentSkills(ctx context.Context, agent string, opts gateway.SkillOptions) ([]skillgen.Connector, []gateway.SkillConnector)
+	// AuditLog is where admin actions are recorded; nil records nothing.
+	AuditLog() *audit.Log
 }
 
 const (
@@ -67,7 +70,8 @@ const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancesto
 
 // Dashboard serves /ui.
 type Dashboard struct {
-	b Backend
+	b   Backend
+	aud *server.AdminAuditor
 
 	mu       sync.Mutex
 	sessions map[string]time.Time // id → expiry
@@ -76,7 +80,14 @@ type Dashboard struct {
 
 // New returns a Dashboard for b.
 func New(b Backend) *Dashboard {
-	return &Dashboard{b: b, sessions: map[string]time.Time{}, codes: map[string]time.Time{}}
+	aud := &server.AdminAuditor{Log: b.AuditLog(), Config: b.Config, Logger: b.Logger()}
+	return &Dashboard{b: b, aud: aud, sessions: map[string]time.Time{}, codes: map[string]time.Time{}}
+}
+
+// signedIn records a dashboard sign-in.
+func (d *Dashboard) signedIn(r *http.Request, how string) {
+	d.aud.Write(audit.Event{Kind: audit.KindAdmin, Action: "login.ok", Source: server.SourceOf(r),
+		Channel: server.ChanDashboard, Outcome: audit.OutcomeRan, Detail: how})
 }
 
 func randomID() string {
@@ -196,6 +207,16 @@ func (d *Dashboard) api(lv level, h http.HandlerFunc) http.Handler {
 	})
 }
 
+// route mounts h behind api's checks. A non-GET route names its admin audit action (or
+// server.NotAudited); Wrap panics on a missing one, so no change goes unrecorded by accident.
+func (d *Dashboard) route(mux *http.ServeMux, pattern string, lv level, action string, h http.HandlerFunc) {
+	if !strings.HasPrefix(pattern, "GET ") {
+		// The update restarts the broker, so its line is written before it runs.
+		h = d.aud.Wrap(pattern, action, server.ChanDashboard, action == "broker.update", h)
+	}
+	mux.Handle(pattern, d.api(lv, h))
+}
+
 // Mount adds the dashboard's routes to mux.
 func (d *Dashboard) Mount(mux *http.ServeMux) {
 	static, _ := fs.Sub(web, "web")
@@ -207,51 +228,51 @@ func (d *Dashboard) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/logout", d.logout)
 	mux.HandleFunc("POST /ui/api/login-code", d.loginCodeAPI)
 
-	mux.Handle("GET /ui/api/status", d.api(viewer, d.status))
-	mux.Handle("GET /ui/api/events", d.api(viewer, d.events))
-	mux.Handle("GET /ui/api/approvals", d.api(viewer, d.listApprovals))
-	mux.Handle("POST /ui/api/approvals/{id}", d.api(viewer, d.decide))
+	d.route(mux, "GET /ui/api/status", viewer, "", d.status)
+	d.route(mux, "GET /ui/api/events", viewer, "", d.events)
+	d.route(mux, "GET /ui/api/approvals", viewer, "", d.listApprovals)
+	d.route(mux, "POST /ui/api/approvals/{id}", viewer, "approval.decide", d.decide)
 
-	mux.Handle("GET /ui/api/profiles", d.api(viewer, d.listProfiles))
-	mux.Handle("GET /ui/api/profiles/{name}/logs", d.api(viewer, d.profileLogs))
-	mux.Handle("GET /ui/api/profiles/{name}/plan", d.api(admin, d.profilePlan))
-	mux.Handle("POST /ui/api/profiles/{name}/{action}", d.api(admin, d.profileAction))
-	mux.Handle("PUT /ui/api/profiles/{name}", d.api(admin, d.putProfile))
-	mux.Handle("DELETE /ui/api/profiles/{name}", d.api(admin, d.deleteProfile))
+	d.route(mux, "GET /ui/api/profiles", viewer, "", d.listProfiles)
+	d.route(mux, "GET /ui/api/profiles/{name}/logs", viewer, "", d.profileLogs)
+	d.route(mux, "GET /ui/api/profiles/{name}/plan", admin, "", d.profilePlan)
+	d.route(mux, "POST /ui/api/profiles/{name}/{action}", admin, "profile.{action}", d.profileAction)
+	d.route(mux, "PUT /ui/api/profiles/{name}", admin, "profile.put", d.putProfile)
+	d.route(mux, "DELETE /ui/api/profiles/{name}", admin, "profile.delete", d.deleteProfile)
 
-	mux.Handle("POST /ui/api/reload", d.api(admin, d.reload))
-	mux.Handle("POST /ui/api/update", d.api(admin, d.applyUpdate))
-	mux.Handle("GET /ui/api/connectors", d.api(admin, d.listConnectors))
-	mux.Handle("PUT /ui/api/connectors/{name}", d.api(admin, d.putConnector))
-	mux.Handle("DELETE /ui/api/connectors/{name}", d.api(admin, d.deleteConnector))
-	mux.Handle("POST /ui/api/connectors/{key}/unload", d.api(admin, d.unload))
-	mux.Handle("POST /ui/api/connectors/{name}/oauth/{action}", d.api(admin, d.oauthAction))
-	mux.Handle("POST /ui/api/groups", d.api(admin, d.setGroup))
-	mux.Handle("PUT /ui/api/groups/{name}", d.api(admin, d.putGroupDescription))
-	mux.Handle("POST /ui/api/import/plan", d.api(admin, d.importPlan))
-	mux.Handle("POST /ui/api/import/apply", d.api(admin, d.importApply))
-	mux.Handle("GET /ui/api/aws", d.api(admin, d.listAWS))
-	mux.Handle("POST /ui/api/aws/{profile}/attach", d.api(admin, d.attachAWS))
-	mux.Handle("GET /ui/api/agents", d.api(admin, d.listAgents))
-	mux.Handle("PUT /ui/api/agents/{name}", d.api(admin, d.putAgent))
-	mux.Handle("DELETE /ui/api/agents/{name}", d.api(admin, d.deleteAgent))
-	mux.Handle("GET /ui/api/roles", d.api(admin, d.listRoles))
-	mux.Handle("PUT /ui/api/roles/{name}", d.api(admin, d.putRole))
-	mux.Handle("DELETE /ui/api/roles/{name}", d.api(admin, d.deleteRole))
-	mux.Handle("GET /ui/api/settings/approvals", d.api(admin, d.getApprovalSettings))
-	mux.Handle("PUT /ui/api/settings/approvals", d.api(admin, d.putApprovalSettings))
-	mux.Handle("POST /ui/api/agents/{name}/tokens", d.api(admin, d.createToken))
-	mux.Handle("GET /ui/api/agents/{name}/client-config", d.api(admin, d.clientConfig))
-	mux.Handle("POST /ui/api/skills", d.api(admin, d.skills))
-	mux.Handle("GET /ui/api/skills/formats", d.api(admin, d.skillFormats))
-	mux.Handle("DELETE /ui/api/tokens/{id}", d.api(admin, d.revokeToken))
-	mux.Handle("GET /ui/api/config", d.api(admin, d.getConfig))
-	mux.Handle("POST /ui/api/config/check", d.api(admin, d.checkConfig))
-	mux.Handle("PUT /ui/api/config", d.api(admin, d.putConfig))
-	mux.Handle("GET /ui/api/audit", d.api(admin, d.audit))
-	mux.Handle("GET /ui/api/tree", d.api(admin, d.tree))
-	mux.Handle("POST /ui/api/rules", d.api(admin, d.setRule))
-	mux.Handle("POST /ui/api/tree/{connector}/load", d.api(admin, d.discover))
+	d.route(mux, "POST /ui/api/reload", admin, "config.reload", d.reload)
+	d.route(mux, "POST /ui/api/update", admin, "broker.update", d.applyUpdate)
+	d.route(mux, "GET /ui/api/connectors", admin, "", d.listConnectors)
+	d.route(mux, "PUT /ui/api/connectors/{name}", admin, "connector.put", d.putConnector)
+	d.route(mux, "DELETE /ui/api/connectors/{name}", admin, "connector.delete", d.deleteConnector)
+	d.route(mux, "POST /ui/api/connectors/{key}/unload", admin, "connector.unload", d.unload)
+	d.route(mux, "POST /ui/api/connectors/{name}/oauth/{action}", admin, "connector.{action}", d.oauthAction)
+	d.route(mux, "POST /ui/api/groups", admin, "group.set", d.setGroup)
+	d.route(mux, "PUT /ui/api/groups/{name}", admin, "group.describe", d.putGroupDescription)
+	d.route(mux, "POST /ui/api/import/plan", admin, server.NotAudited, d.importPlan)
+	d.route(mux, "POST /ui/api/import/apply", admin, "config.import", d.importApply)
+	d.route(mux, "GET /ui/api/aws", admin, "", d.listAWS)
+	d.route(mux, "POST /ui/api/aws/{profile}/attach", admin, "connector.attach_aws", d.attachAWS)
+	d.route(mux, "GET /ui/api/agents", admin, "", d.listAgents)
+	d.route(mux, "PUT /ui/api/agents/{name}", admin, "agent.put", d.putAgent)
+	d.route(mux, "DELETE /ui/api/agents/{name}", admin, "agent.delete", d.deleteAgent)
+	d.route(mux, "GET /ui/api/roles", admin, "", d.listRoles)
+	d.route(mux, "PUT /ui/api/roles/{name}", admin, "role.put", d.putRole)
+	d.route(mux, "DELETE /ui/api/roles/{name}", admin, "role.delete", d.deleteRole)
+	d.route(mux, "GET /ui/api/settings/approvals", admin, "", d.getApprovalSettings)
+	d.route(mux, "PUT /ui/api/settings/approvals", admin, "settings.approvals", d.putApprovalSettings)
+	d.route(mux, "POST /ui/api/agents/{name}/tokens", admin, "token.create", d.createToken)
+	d.route(mux, "GET /ui/api/agents/{name}/client-config", admin, "", d.clientConfig)
+	d.route(mux, "POST /ui/api/skills", admin, "skills.download", d.skills)
+	d.route(mux, "GET /ui/api/skills/formats", admin, "", d.skillFormats)
+	d.route(mux, "DELETE /ui/api/tokens/{id}", admin, "token.revoke", d.revokeToken)
+	d.route(mux, "GET /ui/api/config", admin, "", d.getConfig)
+	d.route(mux, "POST /ui/api/config/check", admin, server.NotAudited, d.checkConfig)
+	d.route(mux, "PUT /ui/api/config", admin, "config.put", d.putConfig)
+	d.route(mux, "GET /ui/api/audit", admin, "", d.audit)
+	d.route(mux, "GET /ui/api/tree", admin, "", d.tree)
+	d.route(mux, "POST /ui/api/rules", admin, "rule.set", d.setRule)
+	d.route(mux, "POST /ui/api/tree/{connector}/load", admin, "connector.load", d.discover)
 }
 
 func (d *Dashboard) index(w http.ResponseWriter, r *http.Request) {
@@ -285,6 +306,7 @@ func (d *Dashboard) loginPage(w http.ResponseWriter, r *http.Request) {
 	if code := r.URL.Query().Get("code"); code != "" {
 		if d.redeem(code) {
 			d.setSession(w, r)
+			d.signedIn(r, "one-time code")
 			dest := "/ui/"
 			if page := r.URL.Query().Get("page"); validName.MatchString(page) {
 				dest += "#" + page
@@ -292,6 +314,7 @@ func (d *Dashboard) loginPage(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, dest, http.StatusFound)
 			return
 		}
+		d.aud.Failed(r, "login.failed", server.ChanDashboard, "expired or unknown one-time code")
 		d.loginForm(w, "That sign-in link has expired or was already used. Open the dashboard from the tray again, or paste the admin token.")
 		return
 	}
@@ -319,19 +342,25 @@ func (d *Dashboard) loginPost(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(r.PostFormValue("token"))
 	if subtle.ConstantTimeCompare([]byte(tok), []byte(d.b.AdminToken())) != 1 {
 		d.b.Logger().Warn("dashboard sign-in failed", "source", r.RemoteAddr)
+		d.aud.Failed(r, "login.failed", server.ChanDashboard, "wrong admin token")
 		time.Sleep(500 * time.Millisecond)
 		d.loginForm(w, "That is not the admin token.")
 		return
 	}
 	d.setSession(w, r)
+	d.signedIn(r, "admin token")
 	http.Redirect(w, r, "/ui/", http.StatusSeeOther)
 }
 
 func (d *Dashboard) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		d.mu.Lock()
+		_, had := d.sessions[c.Value]
 		delete(d.sessions, c.Value)
 		d.mu.Unlock()
+		if had {
+			d.aud.Write(audit.Event{Kind: audit.KindAdmin, Action: "logout", Source: server.SourceOf(r), Channel: server.ChanDashboard, Outcome: audit.OutcomeRan})
+		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/ui", MaxAge: -1})
 	http.Redirect(w, r, "/ui/login", http.StatusSeeOther)
@@ -345,9 +374,12 @@ func (d *Dashboard) loginCodeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := identity.BearerToken(r.Header.Get("Authorization"))
 	if subtle.ConstantTimeCompare([]byte(tok), []byte(d.b.AdminToken())) != 1 {
+		d.aud.Failed(r, "login.failed", server.ChannelOf(r, server.ChanAdminAPI), "wrong or missing admin token")
 		http.Error(w, "admin token required", http.StatusUnauthorized)
 		return
 	}
+	d.aud.Write(audit.Event{Kind: audit.KindAdmin, Action: "login.code_issued", Source: server.SourceOf(r),
+		Channel: server.ChannelOf(r, server.ChanAdminAPI), Outcome: audit.OutcomeRan})
 	writeJSON(w, map[string]string{"code": d.LoginCode()})
 }
 
@@ -388,6 +420,7 @@ func (d *Dashboard) decide(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusForbidden, "always allow needs an approval from a signed-in admin")
 		return
 	}
+	server.NoteAdmin(r).Action = server.DecideAction(body.Approve)
 	e, err := d.b.Approvals().Decide(r.PathValue("id"), body.Approve, config.ChanDashboard)
 	switch {
 	case errors.Is(err, approval.ErrUnknown):
@@ -395,7 +428,7 @@ func (d *Dashboard) decide(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		jsonError(w, http.StatusConflict, err.Error())
 	case body.Always:
-		d.alwaysAllow(w, e)
+		d.alwaysAllow(w, r, e)
 	default:
 		writeJSON(w, e)
 	}

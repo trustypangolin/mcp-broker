@@ -159,10 +159,15 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
 - Secret redaction everywhere (env values, tokens, `headers` of HTTP connectors). HTTP
   connector header values are always treated as secret, whatever their name.
 - Every tool-call decision is audited, including denials and invisible-connector probes.
-  Changes to the broker's own settings are not (see [Not yet enforced](#not-yet-enforced)).
+- Every change made from the dashboard, the admin API or the CLI writes one `admin` audit
+  line naming the action, its target, the channel and the source address, and so does
+  every dashboard sign-in. Failed sign-ins are recorded at most once a minute per source.
+  It does not say *who*: everyone signs in with the same admin token (see section 7).
 - Once an audit write has failed, an agent's `call_tool` and `profile` calls are refused
   until the log can be written again, and so is any meta-tool call that would start a
-  connector. Profile actions run from the dashboard or the CLI are not gated. Before each one the broker reopens the file and writes a `health`
+  connector. Changes from the dashboard, the admin API and the CLI are refused too (HTTP
+  503, or the command stops), sign-in and sign-out excepted. Before each one the broker
+  reopens the file and writes a `health`
   line saying so. It goes ahead only if that line is written, so a full disk keeps refusing.
   The call that was running when the write failed has already run, and its record is lost.
   `audit.on_error: continue` runs calls unaudited instead (the default is `refuse`), and
@@ -217,8 +222,6 @@ Checked against v1.3.0.
 
 - **Process matching** (`match.process`) works on Windows for loopback connections only.
   On Linux and macOS an agent with process conditions is refused.
-- **Audit of settings changes.** Token, role, agent, connector and rule changes from the
-  dashboard or CLI write no audit entry beyond "reloaded".
 - **Environment isolation.** Local connectors inherit the broker's own environment
   variables in addition to their `env` and `env_file`.
 - **Failed sign-in throttling.** Wrong tokens are refused and audited, not rate-limited.

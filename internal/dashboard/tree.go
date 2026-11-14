@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/gateway"
 	"github.com/trustypangolin/mcp-broker/internal/policy"
+	"github.com/trustypangolin/mcp-broker/internal/server"
 )
 
 // treeAgent is one agent in the tool tree's agent picker.
@@ -203,10 +205,10 @@ func (d *Dashboard) setRule(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "bad body: "+err.Error())
 		return
 	}
-	d.writeRule(w, body.Role, body.Connector, body.Tool, body.Action)
+	d.writeRule(w, r, body.Role, body.Connector, body.Tool, body.Action)
 }
 
-func (d *Dashboard) writeRule(w http.ResponseWriter, role, connector, tool string, action config.Action) {
+func (d *Dashboard) writeRule(w http.ResponseWriter, r *http.Request, role, connector, tool string, action config.Action) {
 	cfg := d.b.Config()
 	if _, ok := cfg.Roles[role]; !ok {
 		jsonError(w, http.StatusNotFound, "no such role")
@@ -231,6 +233,9 @@ func (d *Dashboard) writeRule(w http.ResponseWriter, role, connector, tool strin
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	n := server.NoteAdmin(r)
+	n.Action, n.Target = "rule.set", role
+	n.Detail = connector + "/" + tool + " → " + cmp.Or(string(action), "inherit") + n.Detail
 	out, err := config.SetRule(data, role, connector+"/"+tool, action)
 	if err != nil {
 		jsonError(w, http.StatusUnprocessableEntity, err.Error())
@@ -240,7 +245,7 @@ func (d *Dashboard) writeRule(w http.ResponseWriter, role, connector, tool strin
 }
 
 // alwaysAllow writes an allow rule for an approved tool call's tool, for the agent's role.
-func (d *Dashboard) alwaysAllow(w http.ResponseWriter, e approval.Entry) {
+func (d *Dashboard) alwaysAllow(w http.ResponseWriter, r *http.Request, e approval.Entry) {
 	cfg := d.b.Config()
 	a, ok := cfg.Agents[e.Agent]
 	if e.Kind != "tool.call" || !ok || e.Connector == "" || e.Tool == "" {
@@ -248,7 +253,8 @@ func (d *Dashboard) alwaysAllow(w http.ResponseWriter, e approval.Entry) {
 		return
 	}
 	conn, _, _ := strings.Cut(e.Connector, "@")
-	d.writeRule(w, a.Role, conn, e.Tool, config.Allow)
+	server.NoteAdmin(r).Detail = " (always allow, from approval " + e.ID + ")"
+	d.writeRule(w, r, a.Role, conn, e.Tool, config.Allow)
 }
 
 // discover starts a connector so its tools show in the tree.

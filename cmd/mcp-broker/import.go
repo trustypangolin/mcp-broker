@@ -89,8 +89,20 @@ func cmdImport(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stdout, "\nNothing changed. Run again with --apply to add the connectors, and --switch to point the clients at the broker.")
 		return nil
 	}
+	aud, err := openCLIAudit(cfg, stderr)
+	if err != nil {
+		return err
+	}
+	defer aud.Close()
 	if *apply {
 		n, err := importer.Apply(cfg, items)
+		var added []string
+		for _, it := range items {
+			if it.Imported() {
+				added = append(added, it.Name)
+			}
+		}
+		aud.record("config.import", "", "added "+strings.Join(added, ", "), err)
 		if err != nil {
 			return err
 		}
@@ -102,7 +114,7 @@ func cmdImport(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("--switch without --apply would leave those servers nowhere; add --apply")
 	}
 	if *switchClients {
-		return switchAll(stdout, stderr, cfg, sources, items)
+		return switchAll(stdout, stderr, cfg, sources, items, aud)
 	}
 	return nil
 }
@@ -163,7 +175,7 @@ func printPlan(w io.Writer, sources []importer.Source, items []importer.Item) {
 	}
 }
 
-func switchAll(stdout, stderr io.Writer, cfg *config.Config, sources []importer.Source, items []importer.Item) error {
+func switchAll(stdout, stderr io.Writer, cfg *config.Config, sources []importer.Source, items []importer.Item, aud *cliAudit) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -182,6 +194,7 @@ func switchAll(stdout, stderr io.Writer, cfg *config.Config, sources []importer.
 		if _, err := os.Stat(cfg.AgentTokenPath(agent)); err != nil {
 			tok, e, err := store.Create(agent, "import --switch")
 			if err == nil {
+				aud.record("token.create", agent, "token "+e.ID+" (import --switch)", nil)
 				err = identity.SaveToken(cfg.AgentTokenPath(agent), tok)
 			}
 			if err != nil {

@@ -66,10 +66,17 @@ func cmdToken(args []string, stdout, stderr io.Writer) error {
 		if _, ok := cfg.Agents[agent]; !ok {
 			return fmt.Errorf("token create: no agent %q in %s", agent, cfg.Path)
 		}
-		tok, e, err := store.Create(agent, *label)
+		aud, err := openCLIAudit(cfg, stderr)
 		if err != nil {
 			return err
 		}
+		defer aud.Close()
+		tok, e, err := store.Create(agent, *label)
+		if err != nil {
+			aud.record("token.create", agent, "", err)
+			return err
+		}
+		aud.record("token.create", agent, "token "+e.ID, nil)
 		if *save {
 			p := cfg.AgentTokenPath(agent)
 			if err := identity.SaveToken(p, tok); err != nil {
@@ -93,7 +100,15 @@ func cmdToken(args []string, stdout, stderr io.Writer) error {
 		if len(pos) != 1 {
 			return fmt.Errorf("token revoke: need a token id or agent name")
 		}
+		aud, err := openCLIAudit(cfg, stderr)
+		if err != nil {
+			return err
+		}
+		defer aud.Close()
 		n, err := store.Revoke(pos[0])
+		if n > 0 || err != nil {
+			aud.record("token.revoke", pos[0], fmt.Sprintf("revoked %d token(s)", n), err)
+		}
 		if err != nil {
 			return err
 		}

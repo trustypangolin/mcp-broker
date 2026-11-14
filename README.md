@@ -488,13 +488,13 @@ These are true of the current release (v1.3.0).
   same admin token. Settings pages are limited to `dashboard.admin_from` (this PC by
   default); approvals can be answered from any allowed address. The audit log records the
   channel that answered an approval (tray, dashboard, the app), not a person.
-- **Settings changes are not in the audit log.** Tool calls, approvals and refused
-  connections are. Token, role and connector changes made from the dashboard or the command
-  line are not, beyond a "reloaded" line.
+- **Settings changes are audited without a name.** Each change from the dashboard, the
+  admin API or the command line writes an `admin` line with the action, target, channel and
+  source address, but not a person, since everyone uses the one admin token.
 - **The audit log grows without limit** and is not rotated. If it cannot be written, the
-  broker refuses agents' tool calls and profile actions until it can (`audit.on_error:
-  continue` runs them unaudited instead). The dashboard header and `mcp-broker status`
-  show it.
+  broker refuses agents' tool calls and profile actions, and settings changes, until it
+  can (`audit.on_error: continue` runs them unaudited instead). The dashboard header and
+  `mcp-broker status` show it.
 - **Tool classes are a guess from the tool's name.** Names such as `run_script` or `bash`
   are classed `exec` and `pay_invoice` is `spend`, but a tool that runs code or moves money
   under a plain name is classed `write`, which the `owner` role allows without asking. Check

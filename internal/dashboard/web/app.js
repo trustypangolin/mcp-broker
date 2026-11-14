@@ -1866,7 +1866,7 @@ pages.config = async (main) => {
 
 pages.audit = async (main) => {
   const agent = h("input", { placeholder: "agent" });
-  const kind = h("select", {}, ["", "tool_call", "approval", "connection", "process_start", "stop", "config_changed"].map((k) => h("option", { value: k }, k || "any kind")));
+  const kind = h("select", {}, ["", "tool_call", "approval", "admin", "connection", "process_start", "stop", "config_changed", "health"].map((k) => h("option", { value: k }, k || "any kind")));
   const outcome = h("select", {}, ["", "ran", "failed", "denied", "timed_out", "cancelled", "pending", "refused"].map((k) => h("option", { value: k }, k || "any outcome")));
   const q = h("input", { placeholder: "text" });
   const body = h("div", { class: "card table-wrap" });
@@ -1878,7 +1878,8 @@ pages.audit = async (main) => {
       h("tr", {}, h("th", {}, "Time"), h("th", {}, "Kind"), h("th", {}, "Agent"), h("th", {}, "What"), h("th", {}, "Policy"), h("th", {}, "Outcome"), h("th", {}, "Detail")),
       data.events.map((e) => h("tr", {},
         h("td", {}, new Date(e.ts).toLocaleString()), h("td", {}, e.kind), h("td", {}, e.agent || e.source || ""),
-        h("td", {}, [e.connector, e.tool].filter(Boolean).join("/") + (e.class ? " (" + e.class + ")" : "")),
+        h("td", {}, e.kind === "admin" ? [e.action, e.target].filter(Boolean).join(" ")
+          : [e.connector, e.tool].filter(Boolean).join("/") + (e.class ? " (" + e.class + ")" : "")),
         h("td", {}, e.decision && h("span", { class: "pill " + ({ allow: "allow", approve: "approve", deny: "deny", refused: "deny" }[e.decision] || "") }, e.decision), e.channel && " via " + e.channel),
         h("td", {}, e.outcome && h("span", { class: "pill " + (outcomePill[e.outcome] || "") }, e.outcome.replace("_", " "))),
         h("td", {}, e.error ? h("span", { class: "bad" }, e.error) : e.detail || "")))) : h("div", { class: "empty" }, "No matching events."));

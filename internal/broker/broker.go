@@ -164,7 +164,7 @@ func Start(opts Options) (b *Broker, err error) {
 	b.dash = dashboard.New(b)
 	handler := server.Handler(server.Options{
 		Identifier: b.ident, Gateway: b.gw, Audit: b.aud, Logger: b.log,
-		Admin: &server.AdminOptions{Control: b, Token: b.admin, Approvals: b.queue, Audit: b.aud, OAuth: b},
+		Admin: &server.AdminOptions{Control: b, Token: b.admin, Approvals: b.queue, Audit: b.aud, Logger: b.log, OAuth: b},
 		Mount: func(mux *http.ServeMux) {
 			b.dash.Mount(mux)
 			mux.HandleFunc("GET "+oauth.CallbackPath, b.oauthCallback)
@@ -321,6 +321,9 @@ func (b *Broker) Tokens() *identity.Store { return b.ident.Store() }
 
 // Logger is the broker's logger.
 func (b *Broker) Logger() *slog.Logger { return b.log }
+
+// AuditLog is the broker's audit log, for the dashboard's admin records.
+func (b *Broker) AuditLog() *audit.Log { return b.aud }
 
 // Status implements server.Control.
 func (b *Broker) Status() server.Status {

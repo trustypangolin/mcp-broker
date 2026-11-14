@@ -6,9 +6,11 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/importer"
+	"github.com/trustypangolin/mcp-broker/internal/server"
 )
 
 // importFile is a client config pasted or uploaded into the import dialog.
@@ -163,6 +165,7 @@ func (d *Dashboard) importApply(w http.ResponseWriter, r *http.Request) {
 			added = append(added, it.Name)
 		}
 	}
+	server.NoteAdmin(r).Detail = "added " + strings.Join(added, ", ")
 	res, err := d.b.Reload()
 	if err != nil {
 		jsonError(w, http.StatusUnprocessableEntity, fmt.Sprintf("added %d connector(s), but the reload failed: %v", n, err))

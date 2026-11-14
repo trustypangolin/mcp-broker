@@ -278,6 +278,23 @@ settled. Two of its fields are easy to confuse:
 So `"outcome":"denied"` finds exactly the calls a user denied. Records written before
 `outcome` existed have only `detail`.
 
+An `admin` record is a change made from the dashboard, the admin API or the CLI, or a
+dashboard sign-in. Each mutating request writes exactly one, whether it succeeded or not.
+
+| Field | Meaning |
+|---|---|
+| `action` | What was done: `agent.put`, `role.delete`, `token.create`, `token.revoke`, `connector.put`, `rule.set`, `config.put`, `config.import`, `profile.start`, `approval.approve`, `login.ok`, `login.failed`, `logout`, `broker.update`, … |
+| `target` | What it changed: the agent, role, connector, profile, group, token id or approval id |
+| `channel` | `dashboard`, `admin-api` or `cli` |
+| `source` | The remote address (`local` for a CLI command that wrote files itself) |
+| `outcome` | `ran`, `failed` (with `error: "HTTP <status>"`), or `refused` for a failed sign-in |
+| `detail` | Short context: the rule written (`fake/get_echo → deny`), the token id, what an import added. Never request bodies, tokens or secret values |
+| `actor` | Reserved for the person who did it, once people sign in individually. Empty today: everyone uses the one admin token |
+
+"Always allow" on an approval writes a `rule.set` record whose detail names the approval.
+Failed sign-ins are recorded at most once a minute per source. A `health` record says the
+audit log was reopened after a write failed.
+
 ## CLI
 
 ```

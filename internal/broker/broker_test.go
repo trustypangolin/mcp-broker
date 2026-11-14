@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/proc"
 	"github.com/trustypangolin/mcp-broker/internal/server"
 	"github.com/trustypangolin/mcp-broker/internal/testutil/fakemcp"
@@ -222,6 +223,25 @@ func TestAdminAPI(t *testing.T) {
 		if got := f.admin(c.method, c.path, c.token); got != c.want {
 			t.Errorf("%s %s: got %d, want %d", c.method, c.path, got, c.want)
 		}
+	}
+	// One admin line per change; the two bad tokens from one source make one login.failed.
+	req, _ := http.NewRequest("POST", f.b.BaseURL()+"/admin/reload", nil)
+	req.Header.Set("Authorization", "Bearer "+adm)
+	req.Header.Set(server.ClientHeader, server.ChanCLI)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+	var got []string
+	data, _ := os.ReadFile(f.b.Config().Audit.Path)
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var e audit.Event
+		if json.Unmarshal([]byte(line), &e) == nil && e.Kind == audit.KindAdmin {
+			got = append(got, e.Action+" "+e.Target+" "+e.Channel+" "+e.Outcome)
+		}
+	}
+	want := []string{"login.failed  admin-api refused", "config.reload  admin-api ran", "connector.unload fake admin-api ran", "config.reload  cli ran"}
+	if !slices.Equal(got, want) {
+		t.Errorf("admin lines:\n got %q\nwant %q", got, want)
 	}
 
 	// Outside admin_from: status and approvals still work, changes do not.

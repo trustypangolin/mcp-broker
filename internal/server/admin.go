@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -112,6 +113,7 @@ type AdminOptions struct {
 	Token     string
 	Approvals *approval.Queue
 	Audit     *audit.Log
+	Logger    *slog.Logger
 	// OAuth, if set, adds the sign-in endpoints.
 	OAuth OAuthControl
 }
@@ -119,21 +121,28 @@ type AdminOptions struct {
 // MountAdmin adds the admin API to mux. Approvals and status are reachable from any allowed
 // source (so a phone can approve); changing the broker is limited to dashboard.admin_from.
 func MountAdmin(mux *http.ServeMux, o AdminOptions) {
-	a := &admin{o: o}
+	a := &admin{o: o, aud: &AdminAuditor{Log: o.Audit, Config: o.Control.Config, Logger: o.Logger}}
 	anyAllowed := func(c *config.Config) []config.Prefix { return c.Server.AllowedSources }
 	adminOnly := func(c *config.Config) []config.Prefix { return c.Dashboard.AdminFrom }
-	mux.Handle("GET /admin/approvals", a.guard(anyAllowed, a.listApprovals))
-	mux.Handle("POST /admin/approvals/{id}", a.guard(anyAllowed, a.decide))
-	mux.Handle("GET /admin/status", a.guard(anyAllowed, a.status))
-	mux.Handle("POST /admin/reload", a.guard(adminOnly, a.reload))
-	mux.Handle("POST /admin/connectors/{key}/unload", a.guard(adminOnly, a.unload))
-	mux.Handle("GET /admin/profiles", a.guard(anyAllowed, a.profiles))
-	mux.Handle("GET /admin/profiles/{name}/logs", a.guard(anyAllowed, a.profileLogs))
-	mux.Handle("GET /admin/profiles/{name}/plan", a.guard(adminOnly, a.profilePlan))
-	mux.Handle("POST /admin/profiles/{name}/{action}", a.guard(adminOnly, a.profileAction))
+	// Every non-GET route names its admin audit action; GET routes change nothing.
+	handle := func(pattern string, from func(*config.Config) []config.Prefix, action string, h http.HandlerFunc) {
+		if !strings.HasPrefix(pattern, "GET ") {
+			h = a.aud.Wrap(pattern, action, ChanAdminAPI, false, h)
+		}
+		mux.Handle(pattern, a.guard(from, h))
+	}
+	handle("GET /admin/approvals", anyAllowed, "", a.listApprovals)
+	handle("POST /admin/approvals/{id}", anyAllowed, "approval.decide", a.decide)
+	handle("GET /admin/status", anyAllowed, "", a.status)
+	handle("POST /admin/reload", adminOnly, "config.reload", a.reload)
+	handle("POST /admin/connectors/{key}/unload", adminOnly, "connector.unload", a.unload)
+	handle("GET /admin/profiles", anyAllowed, "", a.profiles)
+	handle("GET /admin/profiles/{name}/logs", anyAllowed, "", a.profileLogs)
+	handle("GET /admin/profiles/{name}/plan", adminOnly, "", a.profilePlan)
+	handle("POST /admin/profiles/{name}/{action}", adminOnly, "profile.{action}", a.profileAction)
 	if o.OAuth != nil {
-		mux.Handle("POST /admin/oauth/{name}/signin", a.guard(adminOnly, a.signIn))
-		mux.Handle("POST /admin/oauth/{name}/signout", a.guard(adminOnly, a.signOut))
+		handle("POST /admin/oauth/{name}/signin", adminOnly, "connector.signin", a.signIn)
+		handle("POST /admin/oauth/{name}/signout", adminOnly, "connector.signout", a.signOut)
 	}
 }
 
@@ -156,7 +165,10 @@ func (a *admin) signOut(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-type admin struct{ o AdminOptions }
+type admin struct {
+	o   AdminOptions
+	aud *AdminAuditor
+}
 
 func (a *admin) guard(from func(*config.Config) []config.Prefix, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -168,12 +180,21 @@ func (a *admin) guard(from func(*config.Config) []config.Prefix, h http.HandlerF
 		}
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(a.o.Token)) != 1 {
+			a.aud.Failed(r, "login.failed", ChanAdminAPI, "wrong or missing admin token")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="mcp-broker-admin"`)
 			http.Error(w, "admin token required", http.StatusUnauthorized)
 			return
 		}
 		h(w, r)
 	})
+}
+
+// DecideAction names an approval decision in the admin audit line.
+func DecideAction(approve bool) string {
+	if approve {
+		return "approval.approve"
+	}
+	return "approval.deny"
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -194,6 +215,7 @@ func (a *admin) decide(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad body", http.StatusBadRequest)
 		return
 	}
+	NoteAdmin(r).Action = DecideAction(body.Approve)
 	ch := config.ChanDashboard
 	if body.Channel == config.ChanTray {
 		ch = config.ChanTray

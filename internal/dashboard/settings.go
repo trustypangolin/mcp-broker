@@ -195,6 +195,11 @@ func (d *Dashboard) setGroup(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "group names are one line of at most 64 characters")
 		return
 	}
+	n := server.NoteAdmin(r)
+	n.Target, n.Detail = body.Group, body.Section+": "+strings.Join(body.Names, ", ")
+	if body.Group == "" {
+		n.Action = "group.unset"
+	}
 	cfg := d.b.Config()
 	var exists func(string) bool
 	switch body.Section {
@@ -382,7 +387,9 @@ func (d *Dashboard) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Tokens of a removed agent are already useless; revoking them keeps tokens.yaml honest.
-	d.b.Tokens().Revoke(name)
+	if n, _ := d.b.Tokens().Revoke(name); n > 0 {
+		server.NoteAdmin(r).Detail = fmt.Sprintf("revoked %d token(s)", n)
+	}
 	os.Remove(cfg.AgentTokenPath(name))
 	d.apply(w, "agents", name, nil)
 }
@@ -407,6 +414,7 @@ func (d *Dashboard) createToken(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	server.NoteAdmin(r).Detail = "token " + e.ID // the id, never the token
 	res := map[string]any{"id": e.ID, "token": tok}
 	if body.Save {
 		p := cfg.AgentTokenPath(name)
@@ -432,6 +440,7 @@ func (d *Dashboard) revokeToken(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusNotFound, "no such token")
 		return
 	}
+	server.NoteAdmin(r).Detail = "agent " + agent
 	if _, err := d.b.Tokens().Revoke(id); err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return

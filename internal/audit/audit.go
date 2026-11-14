@@ -26,28 +26,35 @@ const (
 	KindExit          = "exit"
 	KindConnection    = "connection"
 	KindConfigChanged = "config_changed"
+	// KindAdmin is a change made from the dashboard, the admin API or the CLI, or a
+	// dashboard sign-in. Action names it (token.create, role.put, login.failed, ...).
+	KindAdmin = "admin"
 )
 
 // Event is one audit line. Empty fields are omitted.
 type Event struct {
-	TS         time.Time `json:"ts"`
-	Kind       string    `json:"kind"`
-	Agent      string    `json:"agent,omitempty"`
-	Source     string    `json:"source,omitempty"` // remote address
-	ClientName string    `json:"client_name,omitempty"`
-	Connector  string    `json:"connector,omitempty"`
-	Profile    string    `json:"profile,omitempty"`
-	Tool       string    `json:"tool,omitempty"`
-	Action     string    `json:"action,omitempty"`
-	Class      string    `json:"class,omitempty"`
-	ArgsHash   string    `json:"args_hash,omitempty"`
-	Decision   string    `json:"decision,omitempty"`
-	Channel    string    `json:"channel,omitempty"`
-	PlanID     string    `json:"plan_id,omitempty"`
-	PID        int       `json:"pid,omitempty"`
-	DurationMS int64     `json:"duration_ms,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	TS     time.Time `json:"ts"`
+	Kind   string    `json:"kind"`
+	Agent  string    `json:"agent,omitempty"`
+	Source string    `json:"source,omitempty"` // remote address
+	// Actor is the person behind an admin action. Empty until people sign in individually:
+	// today everyone uses the one admin token.
+	Actor      string `json:"actor,omitempty"`
+	ClientName string `json:"client_name,omitempty"`
+	Connector  string `json:"connector,omitempty"`
+	Profile    string `json:"profile,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	Action     string `json:"action,omitempty"`
+	Target     string `json:"target,omitempty"` // what an admin action changed: a role, agent, token id, ...
+	Class      string `json:"class,omitempty"`
+	ArgsHash   string `json:"args_hash,omitempty"`
+	Decision   string `json:"decision,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+	PlanID     string `json:"plan_id,omitempty"`
+	PID        int    `json:"pid,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Error      string `json:"error,omitempty"`
 	// Outcome is what happened to a tool_call (or profile action): one of the Outcome*
 	// values. Decision is the policy action (allow, approve, deny), not the result.
 	Outcome string `json:"outcome,omitempty"`
@@ -104,7 +111,7 @@ func (l *Log) Write(e Event) error {
 	if e.TS.IsZero() {
 		e.TS = l.now().UTC()
 	}
-	for _, s := range []*string{&e.Agent, &e.Source, &e.ClientName, &e.Connector, &e.Profile, &e.Tool, &e.Action, &e.Detail, &e.Error} {
+	for _, s := range []*string{&e.Agent, &e.Source, &e.Actor, &e.Target, &e.ClientName, &e.Connector, &e.Profile, &e.Tool, &e.Action, &e.Detail, &e.Error} {
 		*s = l.red.String(*s)
 	}
 	line, err := json.Marshal(e)

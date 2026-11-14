@@ -55,6 +55,7 @@ func adminClientBase(cfgFlag string) (adminDo, string, error) {
 		}
 		req, _ := http.NewRequest(method, base+url, r)
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(server.ClientHeader, server.ChanCLI)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
