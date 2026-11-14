@@ -328,6 +328,7 @@ func (b *Broker) Status() server.Status {
 	st := server.Status{
 		Version: version.Version, Config: cfg.Path, URL: b.base + "/mcp", Started: b.started,
 		Pending: len(b.queue.List(true)), Connectors: b.gw.Connectors(), Profiles: b.sup.List(),
+		Audit: b.gw.AuditHealth(),
 	}
 	for name := range cfg.Agents {
 		st.Agents = append(st.Agents, name)

@@ -77,6 +77,7 @@ type Status struct {
 	Connectors []gateway.Connector `json:"connectors"`
 	Profiles   []supervisor.Status `json:"profiles"`
 	Agents     []string            `json:"agents"`
+	Audit      audit.Health        `json:"audit"`
 	// Update is a newer release the host (the tray) offers to install; nil when there is
 	// none or the host can't install one.
 	Update *UpdateInfo `json:"update,omitempty"`

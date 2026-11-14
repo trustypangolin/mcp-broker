@@ -160,6 +160,12 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
   connector header values are always treated as secret, whatever their name.
 - Every tool-call decision is audited, including denials and invisible-connector probes.
   Changes to the broker's own settings are not (see [Not yet enforced](#not-yet-enforced)).
+- Once an audit write has failed, tool calls and profile actions are refused until the log
+  can be written again. Before each one the broker reopens the file and writes a `health`
+  line saying so. It goes ahead only if that line is written, so a full disk keeps refusing.
+  The call that was running when the write failed has already run, and its record is lost.
+  `audit.on_error: continue` runs calls unaudited instead (the default is `refuse`). The
+  dashboard header and `mcp-broker status` show when the log is failing.
 
 ## 7. Approval channels and trust
 
@@ -211,8 +217,6 @@ Checked against v1.3.0.
   On Linux and macOS an agent with process conditions is refused.
 - **Audit of settings changes.** Token, role, agent, connector and rule changes from the
   dashboard or CLI write no audit entry beyond "reloaded".
-- **Audit on failure.** If the audit file cannot be written, the error is logged and the
-  call still runs.
 - **Environment isolation.** Local connectors inherit the broker's own environment
   variables in addition to their `env` and `env_file`.
 - **Failed sign-in throttling.** Wrong tokens are refused and audited, not rate-limited.

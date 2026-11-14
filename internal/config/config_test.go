@@ -62,12 +62,17 @@ func TestEmptyConfigDefaults(t *testing.T) {
 	if _, ok := cfg.Roles[AnonymousRole]; !ok {
 		t.Error("anonymous role missing")
 	}
+	if cfg.Audit.OnError != AuditRefuse {
+		t.Errorf("default audit.on_error = %q, want refuse", cfg.Audit.OnError)
+	}
 }
 
 func TestValidateReportsEverything(t *testing.T) {
 	bad := `
 server:
   listen: nope
+audit:
+  on_error: ignore
 agents:
   anonymous: {role: owner}
   vscode: {role: missing}
@@ -101,6 +106,7 @@ connectors:
 	}
 	for _, want := range []string{
 		"server.listen",
+		`audit.on_error: "ignore" is not refuse or continue`,
 		"agents.anonymous",
 		`agents.vscode.role: unknown role "missing"`,
 		`unknown class "reading"`,

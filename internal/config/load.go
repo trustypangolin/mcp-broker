@@ -107,6 +107,9 @@ func (c *Config) applyDefaults() {
 	if c.Audit.Path == "" {
 		c.Audit.Path = "audit.jsonl"
 	}
+	if c.Audit.OnError == "" {
+		c.Audit.OnError = AuditRefuse
+	}
 
 	c.Server.TokensFile = c.abs(c.Server.TokensFile)
 	c.Server.TLS.CertFile = c.abs(c.Server.TLS.CertFile)

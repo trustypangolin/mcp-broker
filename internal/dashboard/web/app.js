@@ -352,6 +352,13 @@ async function refreshStatus() {
   const up = $("#update-btn");
   up.hidden = !(me.admin && me.update);
   if (me.update) up.textContent = "Update to " + me.update.version;
+  const al = $("#audit-alert");
+  const au = me.audit || { ok: true };
+  al.hidden = au.ok;
+  if (!au.ok) {
+    al.textContent = au.refuse ? "Audit log failing: tool calls refused" : "Audit log failing: calls unaudited";
+    al.title = au.error + "\n" + au.path + "\nsince " + new Date(au.since).toLocaleString();
+  }
   const b = $("#pending-badge");
   b.hidden = !me.pending_approvals;
   b.textContent = me.pending_approvals;

@@ -21,6 +21,9 @@ const (
 	// ModeLegacy pins 2025-11-25 (elicitation via server-initiated requests).
 	ModeLegacy = "legacy"
 	envSleep   = "FAKEMCP_SLEEPER"
+	// EnvCalls names a file get_echo appends each call's text to, so a test can tell
+	// whether a call reached the server.
+	EnvCalls = "FAKEMCP_CALLS"
 )
 
 // Env returns the environment entries that make a test binary act as the fake server.
@@ -60,6 +63,14 @@ func text(s string) *mcp.CallToolResult {
 func register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_echo", Description: "Echo text back"},
 		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
+			if p := os.Getenv(EnvCalls); p != "" {
+				f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				if err != nil {
+					return nil, nil, err
+				}
+				fmt.Fprintln(f, in.Text)
+				f.Close()
+			}
 			return text("echo: " + in.Text), nil, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_thing", Description: "Pretend to delete"},

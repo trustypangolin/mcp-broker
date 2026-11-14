@@ -84,7 +84,16 @@ type Ntfy struct {
 
 type Audit struct {
 	Path string `yaml:"path"`
+	// OnError is what happens to tool calls and profile actions while the log can't be
+	// written: AuditRefuse (the default) refuses them, AuditContinue runs them unaudited.
+	OnError string `yaml:"on_error"`
 }
+
+// audit.on_error values.
+const (
+	AuditRefuse   = "refuse"
+	AuditContinue = "continue"
+)
 
 // Agent is a caller identity. Its token (in tokens.yaml) selects it; Match must also hold.
 type Agent struct {

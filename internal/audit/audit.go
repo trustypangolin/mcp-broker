@@ -66,10 +66,24 @@ const (
 
 // Log appends events to a JSONL file. It is safe for concurrent use.
 type Log struct {
-	mu  sync.Mutex
-	f   *os.File
-	red *redact.Redactor
-	now func() time.Time
+	mu   sync.Mutex
+	f    *os.File
+	path string
+	red  *redact.Redactor
+	now  func() time.Time
+	// failed is the last write error, cleared by the next write that succeeds; since is
+	// when the log started failing.
+	failed error
+	since  time.Time
+}
+
+// Health is whether the log is being written.
+type Health struct {
+	OK     bool      `json:"ok"`
+	Error  string    `json:"error,omitempty"`
+	Since  time.Time `json:"since,omitzero"` // when it started failing
+	Path   string    `json:"path"`
+	Refuse bool      `json:"refuse"` // the broker refuses calls while it fails (audit.on_error)
 }
 
 // Open appends to path, creating it (and its directory) owner-only if needed.
@@ -81,7 +95,7 @@ func Open(path string, red *redact.Redactor) (*Log, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening audit log: %w", err)
 	}
-	return &Log{f: f, red: red, now: time.Now}, nil
+	return &Log{f: f, path: path, red: red, now: time.Now}, nil
 }
 
 // Write records e, stamping TS if unset. Write errors are returned, not swallowed: a broker
@@ -99,8 +113,53 @@ func (l *Log) Write(e Event) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, err = l.f.Write(append(line, '\n'))
-	return err
+	return l.writeLocked(line)
+}
+
+func (l *Log) writeLocked(line []byte) error {
+	if _, err := l.f.Write(append(line, '\n')); err != nil {
+		if l.failed == nil {
+			l.since = l.now().UTC()
+		}
+		l.failed = err
+		return err
+	}
+	l.failed, l.since = nil, time.Time{}
+	return nil
+}
+
+// Ready reports whether the log can be written, for a caller about to act. When the last
+// write failed it reopens the file once and writes a health event saying so; the log is
+// ready again only if that write succeeds, so a full disk keeps failing rather than letting
+// every other call through.
+func (l *Log) Ready() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failed == nil {
+		return nil
+	}
+	prev := l.failed
+	l.f.Close()
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		l.failed = fmt.Errorf("reopening audit log: %w", err)
+		return l.failed
+	}
+	l.f = f
+	line, _ := json.Marshal(Event{TS: l.now().UTC(), Kind: KindHealth, Detail: "audit log reopened after a write failed",
+		Error: l.red.String(prev.Error())})
+	return l.writeLocked(line)
+}
+
+// Health reports whether the last write succeeded. refuse is filled in by the caller.
+func (l *Log) Health() Health {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h := Health{OK: l.failed == nil, Since: l.since, Path: l.path}
+	if l.failed != nil {
+		h.Error = l.red.String(l.failed.Error())
+	}
+	return h
 }
 
 // Close closes the file.

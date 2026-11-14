@@ -193,6 +193,10 @@ func (g *Gateway) profileTool(ctx context.Context, req *mcp.CallToolRequest) (*m
 // gate applies policy to a profile action and, when it says approve, gets the approval.
 // It returns nil when the action may go ahead, else the result to send back.
 func (g *Gateway) gate(ctx context.Context, req *mcp.CallToolRequest, id identity.Identity, ev *audit.Event, a profileArgs, action string, pl supervisor.Plan) *mcp.CallToolResult {
+	what := fmt.Sprintf("profile %s %s", action, a.Name)
+	if res := g.auditBlocked(what); res != nil {
+		return res
+	}
 	dec := g.st().pol.Profile(id.Agent, a.Name, action, pl.NetworkExposed)
 	ev.Decision, ev.Detail = string(dec.Action), dec.Reason
 	switch dec.Action {
@@ -217,6 +221,9 @@ func (g *Gateway) gate(ctx context.Context, req *mcp.CallToolRequest, id identit
 		if outcome != "" {
 			ev.Detail, ev.Outcome = "not approved", outcome
 			g.write(*ev)
+			return res
+		}
+		if res := g.auditBlocked(what); res != nil {
 			return res
 		}
 		ev.Detail, ev.Outcome = "approved", audit.OutcomeRan

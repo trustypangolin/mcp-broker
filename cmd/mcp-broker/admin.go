@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/server"
 )
@@ -128,8 +129,8 @@ func cmdStatus(args []string, stdout, stderr io.Writer) error {
 	if err := decodeOK(resp, &st); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "mcp-broker %s at %s, up %s\nconfig %s\nagents %s\npending approvals %d\n\n",
-		st.Version, st.URL, time.Since(st.Started).Round(time.Second), st.Config, strings.Join(st.Agents, ", "), st.Pending)
+	fmt.Fprintf(stdout, "mcp-broker %s at %s, up %s\nconfig %s\nagents %s\npending approvals %d\n%s\n\n",
+		st.Version, st.URL, time.Since(st.Started).Round(time.Second), st.Config, strings.Join(st.Agents, ", "), st.Pending, auditLine(st.Audit))
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "CONNECTOR\tSTATE\tTOOLS\tPID")
 	for _, c := range st.Connectors {
@@ -146,6 +147,18 @@ func cmdStatus(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", c.Key, state, c.Tools, pid)
 	}
 	return w.Flush()
+}
+
+// auditLine is the status line for the audit log.
+func auditLine(h audit.Health) string {
+	if h.OK {
+		return "audit ok " + h.Path
+	}
+	effect := "tool calls are running unaudited (audit.on_error: continue)"
+	if h.Refuse {
+		effect = "tool calls and profile actions are refused"
+	}
+	return fmt.Sprintf("AUDIT LOG FAILING since %s: %s\n  %s; %s", h.Since.Local().Format(time.DateTime), h.Error, h.Path, effect)
 }
 
 // cmdSignIn signs the broker in to an oauth connector (signin) or forgets its token (signout).

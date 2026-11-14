@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -58,6 +59,8 @@ type harness struct {
 	q      *approval.Queue
 	cfg    *config.Config
 	audit  string
+	aud    *audit.Log
+	logs   *syncBuf     // the broker log
 	agent  atomic.Value // string
 	elicit func(*mcp.ElicitParams) *mcp.ElicitResult
 
@@ -81,13 +84,14 @@ func newHarness(t *testing.T, mode string, tweak func(*config.Config)) *harness 
 		tweak(cfg)
 	}
 
-	h := &harness{t: t, cfg: cfg, audit: filepath.Join(dir, "audit.jsonl")}
+	h := &harness{t: t, cfg: cfg, audit: filepath.Join(dir, "audit.jsonl"), logs: &syncBuf{}}
 	h.agent.Store("owner")
 	red := redact.New()
 	aud, err := audit.Open(h.audit, red)
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.aud = aud
 	h.q = approval.NewQueue(time.Minute)
 	if len(cfg.Profiles) > 0 {
 		h.sup = supervisor.New(supervisor.Options{Config: cfg, Redactor: red, Audit: aud, LogDir: dir})
@@ -95,6 +99,7 @@ func newHarness(t *testing.T, mode string, tweak func(*config.Config)) *harness 
 	h.gw = New(Options{
 		Supervisor: h.sup,
 		Config:     cfg, Policy: policy.New(cfg), Approvals: h.q, Audit: aud, Redactor: red,
+		Logger:       slog.New(slog.NewTextHandler(h.logs, nil)),
 		LogDir:       filepath.Join(dir, "logs"),
 		ApprovalWait: 300 * time.Millisecond,
 		Identity: func(*mcp.CallToolRequest) identity.Identity {

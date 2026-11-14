@@ -46,6 +46,9 @@ func (c *Config) Validate() error {
 	if c.Server.MaxResultBytes < 0 {
 		add("server.max_result_bytes: must be positive")
 	}
+	if o := c.Audit.OnError; o != AuditRefuse && o != AuditContinue {
+		add("audit.on_error: %q is not refuse or continue", o)
+	}
 	ap := c.Approvals
 	switch {
 	case ap.Timeout < time.Second || ap.Timeout > MaxApprovalTimeout:

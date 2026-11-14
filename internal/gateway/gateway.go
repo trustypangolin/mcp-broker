@@ -614,6 +614,12 @@ func (g *Gateway) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.
 		return textResult(true, "%v", err), nil
 	}
 	id := g.opts.Identity(req)
+	what := fmt.Sprintf("%s/%s", a.Connector, a.Tool)
+	// Checked before an approval is asked for and again before forwarding: the log can
+	// fail while an approval waits.
+	if res := g.auditBlocked(what); res != nil {
+		return res, nil
+	}
 	start := time.Now()
 	ev := audit.Event{Kind: audit.KindToolCall, Agent: id.Agent, Source: id.Source.String(), Connector: a.Connector, Tool: a.Tool, ArgsHash: audit.HashArgs(a.Arguments)}
 	if ci := req.ClientInfo(); ci != nil {
@@ -651,6 +657,9 @@ func (g *Gateway) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.
 		ev.Detail = "approved"
 	}
 
+	if res := g.auditBlocked(what); res != nil {
+		return res, nil
+	}
 	res, err := g.forward(ctx, req, id, d, a)
 	ev.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
@@ -1015,6 +1024,31 @@ func argsPreview(raw json.RawMessage) string {
 		s = s[:max] + "…"
 	}
 	return "Arguments: " + s
+}
+
+// auditBlocked returns the error result for an action the broker can't audit, or nil when
+// it may go ahead: the log is writable (after one reopen) or audit.on_error is continue.
+func (g *Gateway) auditBlocked(what string) *mcp.CallToolResult {
+	if g.opts.Audit == nil || g.st().cfg.Audit.OnError == config.AuditContinue {
+		return nil
+	}
+	err := g.opts.Audit.Ready()
+	if err == nil {
+		return nil
+	}
+	g.log.Error("refused: audit log can't be written", "action", what, "err", err)
+	return textResult(true, "the broker refused %s because its audit log can't be written (%s). "+
+		"Nothing was run. Tell the user; calls work again once the log can be written.", what, g.red.String(err.Error()))
+}
+
+// AuditHealth reports whether the audit log is being written, for status displays.
+func (g *Gateway) AuditHealth() audit.Health {
+	if g.opts.Audit == nil {
+		return audit.Health{OK: true}
+	}
+	h := g.opts.Audit.Health()
+	h.Refuse = g.st().cfg.Audit.OnError != config.AuditContinue
+	return h
 }
 
 func (g *Gateway) write(e audit.Event) {
