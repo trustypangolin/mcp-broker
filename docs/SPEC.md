@@ -278,14 +278,17 @@ settled. Two of its fields are easy to confuse:
 So `"outcome":"denied"` finds exactly the calls a user denied. Records written before
 `outcome` existed have only `detail`.
 
-An `admin` record is a change made from the dashboard, the admin API or the CLI, or a
-dashboard sign-in. Each mutating request writes exactly one, whether it succeeded or not.
+An `admin` record is a change made from the dashboard, the admin API, the CLI or the tray
+menu, or a sign-in. Each authenticated change writes exactly one, whether it succeeded or
+not. Requests turned away before that (no session, a cross-site request, HTTP 503 while
+the audit log fails) write none. `broker.update` is written before the update runs, since
+it restarts the broker, so it has no outcome.
 
 | Field | Meaning |
 |---|---|
 | `action` | What was done: `agent.put`, `role.delete`, `token.create`, `token.revoke`, `connector.put`, `rule.set`, `config.put`, `config.import`, `profile.start`, `approval.approve`, `login.ok`, `login.failed`, `logout`, `broker.update`, … |
-| `target` | What it changed: the agent, role, connector, profile, group, token id or approval id |
-| `channel` | `dashboard`, `admin-api` or `cli` |
+| `target` | What it changed: the agent, role, connector, profile, group, token id or approval id. At most 300 bytes, like `detail` |
+| `channel` | `dashboard`, `admin-api`, `cli` or `tray` |
 | `source` | The remote address (`local` for a CLI command that wrote files itself) |
 | `outcome` | `ran`, `failed` (with `error: "HTTP <status>"`), or `refused` for a failed sign-in |
 | `detail` | Short context: the rule written (`fake/get_echo → deny`), the token id, what an import added. Never request bodies, tokens or secret values |

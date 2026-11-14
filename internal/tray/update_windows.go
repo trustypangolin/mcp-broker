@@ -126,7 +126,9 @@ func (a *app) confirmUpdate() {
 	if messageBox(title+": update", text, mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
+	a.auditAdmin("broker.update", r.Version, "requested from the tray menu", nil)
 	if err := a.applyUpdate(); err != nil {
+		a.auditAdmin("broker.update", r.Version, "", err)
 		messageBox(title, "The update was not installed:\n\n"+err.Error(), mbOK|mbIconError)
 	}
 }

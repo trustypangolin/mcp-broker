@@ -489,8 +489,9 @@ These are true of the current release (v1.3.0).
   default); approvals can be answered from any allowed address. The audit log records the
   channel that answered an approval (tray, dashboard, the app), not a person.
 - **Settings changes are audited without a name.** Each change from the dashboard, the
-  admin API or the command line writes an `admin` line with the action, target, channel and
-  source address, but not a person, since everyone uses the one admin token.
+  admin API, the command line or the tray menu writes an `admin` line with the action,
+  target, channel and source address, but not a person, since everyone uses the one admin
+  token. Hand edits to `broker.yaml` show only as a reload.
 - **The audit log grows without limit** and is not rotated. If it cannot be written, the
   broker refuses agents' tool calls and profile actions, and settings changes, until it
   can (`audit.on_error: continue` runs them unaudited instead). The dashboard header and

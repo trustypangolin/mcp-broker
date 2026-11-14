@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/trustypangolin/mcp-broker/internal/approval"
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/broker"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/proc"
@@ -342,6 +343,22 @@ func (a *app) current() *broker.Broker {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.b
+}
+
+// auditAdmin records a change made from the tray menu in the running broker's audit log.
+func (a *app) auditAdmin(action, target, detail string, err error) {
+	b := a.current()
+	if b == nil || b.AuditLog() == nil {
+		return
+	}
+	e := audit.Event{Kind: audit.KindAdmin, Action: action, Target: target, Detail: detail,
+		Channel: server.ChanTray, Source: "local", Outcome: audit.OutcomeRan}
+	if err != nil {
+		e.Outcome, e.Error = audit.OutcomeFailed, err.Error()
+	}
+	if werr := b.AuditLog().Write(e); werr != nil {
+		a.log.Error("audit write failed", "action", action, "err", werr)
+	}
 }
 
 func (a *app) reloaded(res server.Reloaded, err error) {
@@ -777,6 +794,11 @@ func (a *app) setNetworkAccess(lan bool) {
 	if err == nil {
 		err = config.WriteFile(a.cfgPath, out, config.Hash(data))
 	}
+	scope := "local"
+	if lan {
+		scope = "lan"
+	}
+	a.auditAdmin("network.set", scope, "firewall rules changed; server.listen "+net.JoinHostPort(host, port), err)
 	if err != nil {
 		messageBox(title, "The firewall was updated, but changing server.listen failed: "+err.Error(), mbOK|mbIconError)
 		return

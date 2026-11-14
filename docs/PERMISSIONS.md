@@ -159,10 +159,14 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
 - Secret redaction everywhere (env values, tokens, `headers` of HTTP connectors). HTTP
   connector header values are always treated as secret, whatever their name.
 - Every tool-call decision is audited, including denials and invisible-connector probes.
-- Every change made from the dashboard, the admin API or the CLI writes one `admin` audit
-  line naming the action, its target, the channel and the source address, and so does
-  every dashboard sign-in. Failed sign-ins are recorded at most once a minute per source.
-  It does not say *who*: everyone signs in with the same admin token (see section 7).
+- Every change made from the dashboard, the admin API, the CLI or the tray menu writes one
+  `admin` audit line naming the action, its target, the channel and the source address,
+  and so does every dashboard sign-in. Failed sign-ins are recorded at most once a minute
+  per source. It does not say *who*: everyone signs in with the same admin token (see
+  section 7). Not recorded as `admin`: `mcp-broker init`, which writes the first config
+  before there is a log, and hand edits to `broker.yaml` or `tokens.yaml`, which show only
+  as `config_changed` when the broker reloads. Tray menu changes are recorded but not
+  refused while the log fails.
 - Once an audit write has failed, an agent's `call_tool` and `profile` calls are refused
   until the log can be written again, and so is any meta-tool call that would start a
   connector. Changes from the dashboard, the admin API and the CLI are refused too (HTTP

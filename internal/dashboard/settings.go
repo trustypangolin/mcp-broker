@@ -195,11 +195,6 @@ func (d *Dashboard) setGroup(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "group names are one line of at most 64 characters")
 		return
 	}
-	n := server.NoteAdmin(r)
-	n.Target, n.Detail = body.Group, body.Section+": "+strings.Join(body.Names, ", ")
-	if body.Group == "" {
-		n.Action = "group.unset"
-	}
 	cfg := d.b.Config()
 	var exists func(string) bool
 	switch body.Section {
@@ -220,6 +215,12 @@ func (d *Dashboard) setGroup(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusNotFound, "no such entry: "+n)
 			return
 		}
+	}
+	// Noted once the names are known to be real, so the record holds config names only.
+	n := server.NoteAdmin(r)
+	n.Target, n.Detail = body.Group, body.Section+": "+strings.Join(body.Names, ", ")
+	if body.Group == "" {
+		n.Action = "group.unset"
 	}
 	data, err := os.ReadFile(cfg.Path)
 	if err != nil {

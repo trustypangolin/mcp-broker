@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
@@ -21,6 +23,7 @@ const (
 	ChanDashboard = "dashboard"
 	ChanAdminAPI  = "admin-api"
 	ChanCLI       = "cli"
+	ChanTray      = "tray"
 )
 
 // ClientHeader is sent by the mcp-broker CLI so its requests are recorded as channel cli.
@@ -67,8 +70,9 @@ func (a *AdminAuditor) Wrap(pattern, action, channel string, before bool, h http
 		return h
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if a.Log != nil && a.Config().Audit.OnError != config.AuditContinue {
-			if err := a.Log.Ready(); err != nil {
+		// Ready reopens a failed log in both modes; only refuse turns the request away.
+		if a.Log != nil {
+			if err := a.Log.Ready(); err != nil && a.Config().Audit.OnError != config.AuditContinue {
 				a.logger().Error("admin action refused: audit log can't be written", "action", action, "err", err)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -108,6 +112,9 @@ func (a *AdminAuditor) Write(e audit.Event) {
 	if a.Log == nil {
 		return
 	}
+	// Bounded, so one request can't write a line that pushes history out of the dashboard's
+	// view (it reads the end of the log).
+	e.Target, e.Detail = clip(e.Target, maxField), clip(e.Detail, maxField)
 	if err := a.Log.Write(e); err != nil {
 		a.logger().Error("audit write failed", "action", e.Action, "err", err)
 	}
@@ -148,28 +155,49 @@ func SourceOf(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// ChannelOf is cli when the mcp-broker CLI sent the request, else def.
+// ChannelOf is cli when the mcp-broker CLI sent the request, else def. The CLI always
+// sends the admin token as a bearer token; a browser session can't label itself cli.
 func ChannelOf(r *http.Request, def string) string {
-	if r.Header.Get(ClientHeader) == ChanCLI {
+	if r.Header.Get(ClientHeader) == ChanCLI && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		return ChanCLI
 	}
 	return def
 }
 
-var (
-	braced  = regexp.MustCompile(`\{([a-z]+)\}`)
-	wordish = regexp.MustCompile(`^[a-z_]{1,24}$`)
-)
+var braced = regexp.MustCompile(`\{([a-z]+)\}`)
 
-// expand fills path values into an action name. A value that isn't a plain word becomes
-// "other": the name is for filtering, and the handler rejects such a request anyway.
+// actionWords are the path values an action name may take, per action prefix. Anything else
+// becomes "other", so a request for an unknown action can't be recorded as a real one
+// (profiles/x/delete is not profile.delete); the handler rejects it anyway.
+var actionWords = map[string][]string{
+	"profile.":   {"start", "stop", "update"},
+	"connector.": {"signin", "signout"},
+}
+
+// expand fills path values into an action name.
 func expand(action string, r *http.Request) string {
+	prefix, _, _ := strings.Cut(action, "{")
 	return braced.ReplaceAllStringFunc(action, func(m string) string {
-		if v := r.PathValue(m[1 : len(m)-1]); wordish.MatchString(v) {
+		if v := r.PathValue(m[1 : len(m)-1]); slices.Contains(actionWords[prefix], v) {
 			return v
 		}
 		return "other"
 	})
+}
+
+const maxField = 300
+
+// clip shortens s to at most n bytes, ellipsis included, without splitting a character.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	const more = "…"
+	cut := n - len(more)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + more
 }
 
 // defaultTarget is the route's path values not already in the action, joined with "/".

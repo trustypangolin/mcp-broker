@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/update"
 	"github.com/trustypangolin/mcp-broker/internal/version"
 )
@@ -49,7 +50,21 @@ func cmdSelfUpdate(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Recorded when a config (and so an audit log) can be found; self-update also works
+	// without one.
+	var aud *cliAudit
+	if path, perr := config.ResolvePath(""); perr == nil {
+		if cfg, lerr := config.Load(path); lerr == nil {
+			if aud, err = openCLIAudit(cfg, stderr); err != nil {
+				return err
+			}
+			defer aud.Close()
+		}
+	}
 	files, err := c.Install(ctx, r, filepath.Dir(exe))
+	if aud != nil {
+		aud.record("broker.update", r.Version, "self-update from "+version.Version, err)
+	}
 	if err != nil {
 		return err
 	}
