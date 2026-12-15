@@ -4,6 +4,7 @@ package broker
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -86,7 +87,7 @@ type Broker struct {
 var joinJob sync.Once
 
 // Start loads the config and starts serving. The returned Broker runs until Close.
-func Start(opts Options) (b *Broker, err error) {
+func Start(opts Options) (_ *Broker, err error) {
 	stamp := stat(opts.ConfigPath)
 	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
@@ -95,7 +96,8 @@ func Start(opts Options) (b *Broker, err error) {
 	if opts.Listen != "" {
 		cfg.Server.Listen = opts.Listen
 	}
-	b = &Broker{opts: opts, loaded: stamp, errc: make(chan error, 1)}
+	// Not the named result: a failing return would set it to nil before the cleanup uses it.
+	b := &Broker{opts: opts, loaded: stamp, errc: make(chan error, 1)}
 	b.cfg.Store(cfg)
 
 	stderr := opts.Stderr
@@ -171,10 +173,17 @@ func Start(opts Options) (b *Broker, err error) {
 		},
 	})
 	b.srv = &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	if cfg.Server.TLS.CertFile != "" {
+		certs, err := newCertReloader(cfg.Server.TLS.CertFile, cfg.Server.TLS.KeyFile, b.log)
+		if err != nil {
+			return nil, err
+		}
+		b.srv.TLSConfig = &tls.Config{GetCertificate: certs.get}
+	}
 	go func() {
 		var err error
 		if cfg.Server.TLS.CertFile != "" {
-			err = b.srv.ServeTLS(ln, cfg.Server.TLS.CertFile, cfg.Server.TLS.KeyFile)
+			err = b.srv.ServeTLS(ln, "", "")
 		} else {
 			err = b.srv.Serve(ln)
 		}

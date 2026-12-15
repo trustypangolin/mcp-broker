@@ -34,7 +34,8 @@ Strictness order: `allow` < `approve` < `deny`.
   anonymous LAN access.
 - The tray app creates the Windows Firewall inbound rule for the **Private** network profile
   only, so the port is closed when the laptop is on a Public network (café, hotel).
-- TLS is optional (`server.tls`, your own certificate and key). Without it, agent tokens,
+- TLS is optional (`server.tls`, your own certificate and key). Replacing those files with a
+  renewed pair takes effect on the next connection, without a restart. Without TLS, agent tokens,
   the admin token and the dashboard cookie cross the LAN in clear text. That is acceptable
   on a trusted home network and not on an office network or across sites.
 
