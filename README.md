@@ -479,7 +479,7 @@ mcp-broker client-config claude-code --agent wsl --wsl   # Claude Code inside WS
 
 ## Known limits
 
-These are true of the current release (v1.3.0).
+These are true of the current release (v1.4.0).
 
 - **No TLS unless you set it up.** With LAN access on and no `server.tls` certificate,
   agent tokens and the dashboard sign-in cross the network unencrypted. Use it on a network

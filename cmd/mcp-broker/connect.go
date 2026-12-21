@@ -177,6 +177,26 @@ func (t shimTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+// codeRejected is the code of the SDK's internal ErrRejected, which wraps every per-call
+// failure, including an unreachable broker.
+const codeRejected = -32005
+
+// refusal returns the reply for a request the broker answered with a JSON-RPC error on a
+// non-2xx status, which the SDK transport reports as a Write error. Clients depend on seeing
+// it: a 2026-07-28 client probes with server/discover, and falls back to initialize only when
+// that is refused. It returns nil for any other failure (broker down, session gone).
+func refusal(msg jsonrpc.Message, err error) *jsonrpc.Response {
+	req, ok := msg.(*jsonrpc.Request)
+	if !ok || !req.IsCall() {
+		return nil
+	}
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code == codeRejected {
+		return nil
+	}
+	return &jsonrpc.Response{ID: req.ID, Error: rpcErr}
+}
+
 // relay copies JSON-RPC messages both ways until either side closes. It watches for the
 // initialize exchange only to learn the negotiated protocol version.
 func relay(ctx context.Context, up, down mcp.Connection, pv *protocolVersion, stderr io.Writer) error {
@@ -203,6 +223,13 @@ func relay(ctx context.Context, up, down mcp.Connection, pv *protocolVersion, st
 				initMu.Unlock()
 			}
 			if err := down.Write(ctx, msg); err != nil {
+				if resp := refusal(msg, err); resp != nil {
+					if err := up.Write(ctx, resp); err != nil {
+						errc <- err
+						return
+					}
+					continue
+				}
 				errc <- fmt.Errorf("to broker: %w", err)
 				return
 			}
