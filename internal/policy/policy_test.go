@@ -272,3 +272,20 @@ func TestChannels(t *testing.T) {
 		t.Error("anonymous has approval channels")
 	}
 }
+
+// A role with a blank action is refused at load; if one gets here anyway it means deny.
+func TestBlankActionDenies(t *testing.T) {
+	e := New(&config.Config{
+		Agents:     map[string]config.Agent{"a": {Role: "r"}},
+		Connectors: map[string]config.Connector{"c": {}},
+		Profiles:   map[string]config.Profile{"p": {}},
+		Roles: map[string]config.Role{"r": {Connectors: []string{"*"},
+			Classes: map[string]config.Action{"destructive": ""}, Profiles: map[string]config.Action{"start": ""}}},
+	})
+	if d := e.Tool("a", "c", "delete_thing", Annotations{}); d.Action != config.Deny {
+		t.Errorf("tool: %+v", d)
+	}
+	if d := e.Profile("a", "p", "start", false); d.Action != config.Deny {
+		t.Errorf("profile: %+v", d)
+	}
+}

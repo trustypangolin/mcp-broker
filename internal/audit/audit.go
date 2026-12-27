@@ -3,10 +3,12 @@
 package audit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -182,13 +184,27 @@ func HashArgs(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	var v any
-	data := []byte(raw)
-	if err := json.Unmarshal(raw, &v); err == nil {
-		if canon, err := json.Marshal(v); err == nil { // Marshal sorts map keys
-			data = canon
-		}
-	}
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256(CanonicalArgs(raw))
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// CanonicalArgs is raw with sorted keys, no extra whitespace and one value per key (the
+// last), and numbers digit for digit as they were. Arguments that differ after that get
+// different hashes; raw arguments with a repeated key may not, so an approved call must
+// forward the canonical form, not raw. Input that isn't JSON is returned unchanged.
+func CanonicalArgs(raw json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // float64 would make large integers equal
+	var v any
+	if dec.Decode(&v) != nil {
+		return raw
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return raw // more than one value
+	}
+	canon, err := json.Marshal(v) // sorts map keys
+	if err != nil {
+		return raw
+	}
+	return canon
 }

@@ -616,6 +616,11 @@ func (g *Gateway) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.
 	if err := decodeArgs(req, &a); err != nil {
 		return textResult(true, "%v", err), nil
 	}
+	if len(a.Arguments) > 0 {
+		// What is hashed, shown to the approver and forwarded must be the same arguments: a
+		// repeated key could otherwise show one value and send another.
+		a.Arguments = audit.CanonicalArgs(a.Arguments)
+	}
 	id := g.opts.Identity(req)
 	what := fmt.Sprintf("%s/%s", a.Connector, a.Tool)
 	// Checked before an approval is asked for and again before forwarding: the log can
@@ -675,12 +680,14 @@ func (g *Gateway) callTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.
 		return textResult(true, "%s", msg), nil
 	}
 	ev.Outcome = audit.OutcomeRan
+	clean := g.redactResult(res)
 	if res.IsError {
-		// The call went through, but the tool reported a failure.
-		ev.Outcome, ev.Error = audit.OutcomeFailed, g.red.String(firstText(res, 300))
+		// The call went through, but the tool reported a failure. Cut only once redacted:
+		// half a secret would no longer be recognised.
+		ev.Outcome, ev.Error = audit.OutcomeFailed, firstText(clean, 300)
 	}
 	g.write(ev)
-	out := g.truncate(g.redactResult(res))
+	out := g.truncate(clean)
 	if res.IsError && schemaError(firstText(res, 2000)) {
 		out.Content = append(slices.Clone(out.Content), &mcp.TextContent{Text: describeHint(a)})
 	}
@@ -722,26 +729,75 @@ func firstText(res *mcp.CallToolResult, n int) string {
 // through untouched, but a connector echoing its own API key must not hand it to an agent.
 func (g *Gateway) redactResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 	out := *res
+	out.Meta = g.redactMeta(res.Meta)
 	out.Content = make([]mcp.Content, len(res.Content))
 	for i, c := range res.Content {
-		if tc, ok := c.(*mcp.TextContent); ok {
-			cp := *tc
-			cp.Text = g.red.String(tc.Text)
+		switch x := c.(type) {
+		case *mcp.TextContent:
+			cp := *x
+			cp.Text, cp.Meta = g.red.String(x.Text), g.redactMeta(x.Meta)
+			c = &cp
+		case *mcp.ResourceLink:
+			cp := *x
+			cp.URI, cp.Name, cp.Title = g.red.String(x.URI), g.red.String(x.Name), g.red.String(x.Title)
+			cp.Description, cp.Meta = g.red.String(x.Description), g.redactMeta(x.Meta)
+			c = &cp
+		case *mcp.ImageContent:
+			cp := *x
+			cp.Data, cp.Meta = g.redactBytes(x.Data), g.redactMeta(x.Meta) // an SVG is text
+			c = &cp
+		case *mcp.AudioContent:
+			cp := *x
+			cp.Meta = g.redactMeta(x.Meta)
+			c = &cp
+		case *mcp.EmbeddedResource:
+			cp := *x
+			cp.Meta = g.redactMeta(x.Meta)
+			if x.Resource != nil {
+				r := *x.Resource
+				r.URI, r.Text, r.Meta = g.red.String(r.URI), g.red.String(r.Text), g.redactMeta(r.Meta)
+				r.Blob = g.redactBytes(r.Blob) // a text file often comes as a blob
+				cp.Resource = &r
+			}
 			c = &cp
 		}
 		out.Content[i] = c
 	}
 	if res.StructuredContent != nil {
-		if b, err := json.Marshal(res.StructuredContent); err == nil {
-			if r := g.red.String(string(b)); r != string(b) {
-				var v any
-				if json.Unmarshal([]byte(r), &v) == nil {
-					out.StructuredContent = v
-				}
-			}
-		}
+		out.StructuredContent = g.redactJSON(res.StructuredContent)
 	}
 	return &out
+}
+
+// redactJSON returns a redacted copy of a value as JSON would decode it, or nil if it can't
+// be encoded. It redacts the decoded strings, not the JSON text, where a secret may be escaped.
+func (g *Gateway) redactJSON(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var out any
+	if dec.Decode(&out) != nil {
+		return nil
+	}
+	return g.redactValue(out)
+}
+
+func (g *Gateway) redactBytes(b []byte) []byte {
+	if b == nil {
+		return nil
+	}
+	return []byte(g.red.String(string(b)))
+}
+
+func (g *Gateway) redactMeta(m mcp.Meta) mcp.Meta {
+	if m == nil {
+		return nil
+	}
+	out, _ := g.redactJSON(m).(map[string]any)
+	return out
 }
 
 // forward makes the downstream call, routing elicitations and progress back to the caller.
@@ -762,7 +818,11 @@ func (g *Gateway) forward(ctx context.Context, req *mcp.CallToolRequest, id iden
 	if c.token != nil {
 		params.SetProgressToken(progressTokenFor(c))
 	}
-	return sess.CallTool(withCall(ctx, c), params)
+	res, err := sess.CallTool(withCall(ctx, c), params)
+	if errors.Is(err, mcp.ErrConnectionClosed) {
+		d.drop(sess, err) // before answering, so that an immediate retry finds it unloaded
+	}
+	return res, err
 }
 
 // truncate enforces server.max_result_bytes on text content, and says so in the result.
@@ -1067,6 +1127,10 @@ func (g *Gateway) redactValue(v any) any {
 	switch x := v.(type) {
 	case string:
 		return g.red.String(x)
+	case json.Number: // an all-digit secret; the placeholder makes it a string
+		if s := g.red.String(x.String()); s != x.String() {
+			return s
+		}
 	case []any:
 		for i := range x {
 			x[i] = g.redactValue(x[i])

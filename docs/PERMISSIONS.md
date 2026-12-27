@@ -197,7 +197,8 @@ Defaults: `owner` agents use `[elicitation, tray, dashboard]`. Every other agent
 
 The first decision wins, the timeout (`approvals.timeout`, default 120 s) denies, and an
 approval covers that one call only: it is bound to the agent, the tool and a hash of the
-exact arguments. There is no "approve for session". **Approve + always allow** on the
+exact arguments. The arguments are put in one canonical form first (a repeated key keeps its
+last value), and that form is what is hashed, shown and sent. There is no "approve for session". **Approve + always allow** on the
 dashboard writes an allow rule for that tool into the role instead.
 
 What the approver sees of the arguments: the dashboard card has an **Arguments** block with

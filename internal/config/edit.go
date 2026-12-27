@@ -29,12 +29,12 @@ func SetEntry(data []byte, section, key string, value any) ([]byte, error) {
 		return nil, fmt.Errorf("config is not a mapping")
 	}
 	sec := lookup(root, section)
-	if sec == nil || sec.Kind != yaml.MappingNode || sec.Style&yaml.FlowStyle != 0 {
+	if value == nil && (sec == nil || sec.Kind != yaml.MappingNode) {
+		return data, nil // nothing there to remove
+	}
+	if value != nil && (sec == nil || sec.Kind != yaml.MappingNode || sec.Style&yaml.FlowStyle != 0) {
 		// Missing, null (`profiles:`), or written inline (`profiles: {}`): replace with a
 		// block mapping so the new entry reads like the rest of the file.
-		if value == nil {
-			return data, nil
-		}
 		n := &yaml.Node{Kind: yaml.MappingNode}
 		if sec != nil && sec.Kind == yaml.MappingNode {
 			n.Content = sec.Content
@@ -203,8 +203,14 @@ func Hash(data []byte) string {
 
 // WriteFile validates data as a config for path and replaces the file with it, keeping the
 // previous version as <path>.bak. If expectHash is set and the file on disk no longer
-// matches it, nothing is written and ErrChanged is returned.
+// matches it, nothing is written and ErrChanged is returned. Concurrent calls, from other
+// broker processes too, take turns, so of two edits of the same version one gets ErrChanged.
 func WriteFile(path string, data []byte, expectHash string) error {
+	unlock, err := atomicfile.Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	old, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err

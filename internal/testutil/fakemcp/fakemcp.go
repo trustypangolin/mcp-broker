@@ -5,11 +5,13 @@ package fakemcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -89,6 +91,10 @@ func register(s *mcp.Server) {
 		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
 			return text("deleted " + in.Text), nil, nil
 		})
+	mcp.AddTool(s, &mcp.Tool{Name: "delete_raw", Description: "Return the arguments exactly as received"},
+		func(_ context.Context, req *mcp.CallToolRequest, _ textIn) (*mcp.CallToolResult, any, error) {
+			return text(string(req.Params.Arguments)), nil, nil
+		})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_failure", Description: "Report a tool error"},
 		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
 			res := text("could not do " + in.Text)
@@ -102,6 +108,34 @@ func register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_secret_echo", Description: "Echo an env var value"},
 		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
 			return text("value: " + os.Getenv(in.Text)), nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "get_rich_secret", Description: "Echo an env var value everywhere a result can hold text"},
+		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
+			v := os.Getenv(in.Text)
+			meta := mcp.Meta{"m": v, "list": []any{v}, "n": json.Number(os.Getenv("FAKE_PIN_KEY"))}
+			return &mcp.CallToolResult{
+				Meta: meta,
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: v, Meta: meta},
+					&mcp.ResourceLink{URI: "x://" + v, Name: v, Title: v, Description: v, Meta: meta},
+					&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "x://" + v, Text: v, Meta: meta}},
+					&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "x://blob", Blob: []byte(v)}},
+					&mcp.ImageContent{MIMEType: "image/svg+xml", Data: []byte(v), Meta: meta},
+					&mcp.AudioContent{MIMEType: "audio/wav", Data: []byte("x"), Meta: meta},
+				},
+				StructuredContent: map[string]any{"value": v, "big": json.Number("9007199254740993")},
+			}, nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "get_long_failure", Description: "Fail with an env var value 290 characters in"},
+		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {
+			res := text(strings.Repeat("x", 290) + os.Getenv(in.Text))
+			res.IsError = true
+			return res, nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "get_crash", Description: "Exit without answering"},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			os.Exit(3)
+			return nil, nil, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_big", Description: "Return a large result"},
 		func(_ context.Context, _ *mcp.CallToolRequest, in textIn) (*mcp.CallToolResult, any, error) {

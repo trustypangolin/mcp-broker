@@ -160,8 +160,10 @@ func firstRule(rules []config.Rule, key string) (config.Rule, bool) {
 	return config.Rule{}, false
 }
 
+// actionOrDeny is m[k], or deny when k is missing or its action isn't one we know: callers
+// let anything that is neither approve nor deny through.
 func actionOrDeny(m map[string]config.Action, k string) config.Action {
-	if a, ok := m[k]; ok {
+	if a := m[k]; a == config.Allow || a == config.Approve {
 		return a
 	}
 	return config.Deny

@@ -2,7 +2,9 @@ package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -46,6 +48,15 @@ func ReadEnvFile(path string) (map[string]string, error) {
 // Expand replaces ${NAME} from vars; "$$" is a literal "$". Unknown names are an error
 // rather than an empty string, so a missing secret fails loudly at plan time.
 func Expand(s string, vars map[string]string) (string, error) {
+	return expand(s, func(name string) (string, error) {
+		if v, ok := vars[name]; ok {
+			return v, nil
+		}
+		return "", fmt.Errorf("undefined variable ${%s}", name)
+	})
+}
+
+func expand(s string, lookup func(name string) (string, error)) (string, error) {
 	if !strings.Contains(s, "$") {
 		return s, nil
 	}
@@ -62,12 +73,11 @@ func Expand(s string, vars map[string]string) (string, error) {
 		case '{':
 			end := strings.IndexByte(s[i+2:], '}')
 			if end < 0 {
-				return "", fmt.Errorf("unterminated ${ in %q", s)
+				return "", errors.New("unterminated ${") // without s, which may hold a secret
 			}
-			name := s[i+2 : i+2+end]
-			v, ok := vars[name]
-			if !ok {
-				return "", fmt.Errorf("undefined variable ${%s}", name)
+			v, err := lookup(s[i+2 : i+2+end])
+			if err != nil {
+				return "", err
 			}
 			b.WriteString(v)
 			i += 2 + end
@@ -104,40 +114,92 @@ func (r *Resolved) EnvKeys() []string {
 	return keys
 }
 
+// expandEnv returns the values ${NAME} stands for, given env_file and env (env wins). An
+// env value may reference other variables, and its own name for the env_file value it
+// replaces (API_KEY: "${API_KEY}"). env_file values are taken as they are.
+func expandEnv(file, env map[string]string) (map[string]string, error) {
+	vars := maps.Clone(file)
+	if vars == nil {
+		vars = map[string]string{}
+	}
+	done, open := map[string]bool{}, map[string]bool{}
+	var value func(name string) (string, error)
+	value = func(name string) (string, error) {
+		raw, inline := env[name]
+		if !inline || done[name] {
+			if v, ok := vars[name]; ok {
+				return v, nil
+			}
+			return "", fmt.Errorf("undefined variable ${%s}", name)
+		}
+		if open[name] {
+			return "", fmt.Errorf("${%s} refers back to itself", name)
+		}
+		open[name] = true
+		v, err := expand(raw, func(ref string) (string, error) {
+			if ref != name {
+				return value(ref)
+			}
+			if v, ok := file[name]; ok {
+				return v, nil
+			}
+			return "", fmt.Errorf("${%s} refers to itself, and env_file has no %s", name, name)
+		})
+		if err != nil {
+			return "", err
+		}
+		vars[name], done[name] = v, true
+		return v, nil
+	}
+	for _, k := range sortedKeys(env) {
+		if _, err := value(k); err != nil {
+			return nil, fmt.Errorf("env %s: %w", k, err)
+		}
+	}
+	return vars, nil
+}
+
 // resolve merges env_file and env (env wins), expands everything, and registers secret
 // values with red so they can never be echoed back.
 func resolve(envFile string, env map[string]string, command string, args []string, cwd, url string, headers map[string]string, red *redact.Redactor) (*Resolved, error) {
-	vars := map[string]string{}
+	var fileVars map[string]string
 	if envFile != "" {
-		fileVars, err := ReadEnvFile(envFile)
-		if err != nil {
+		var err error
+		if fileVars, err = ReadEnvFile(envFile); err != nil {
 			return nil, fmt.Errorf("env_file: %w", err)
 		}
-		for k, v := range fileVars {
-			vars[k] = v
-		}
-	}
-	for k, v := range env {
-		vars[k] = v
 	}
 
 	r := &Resolved{Env: map[string]string{}, Headers: map[string]string{}, Secret: map[string]bool{}}
-	for k, v := range vars {
-		if redact.IsSecretKey(k) {
-			r.Secret[k] = true
-			red.Add(v)
+	// Before anything can fail, so an error message can't carry a secret out.
+	for _, m := range []map[string]string{fileVars, env} {
+		for k, v := range m {
+			if redact.IsSecretKey(k) {
+				r.Secret[k] = true
+				if _, inline := env[k]; !inline || !strings.Contains(v, "${") {
+					red.Add(v) // not "${NAME}" itself, which messages and skills must show
+				}
+			}
 		}
 	}
 	// env values may themselves reference other variables (e.g. VIRTUAL_ENV=${ROOT}\venv).
+	vars, err := expandEnv(fileVars, env)
+	if err != nil {
+		return nil, err
+	}
 	for k, v := range vars {
-		ev, err := Expand(v, vars)
-		if err != nil {
-			return nil, fmt.Errorf("env %s: %w", k, err)
+		if _, inline := env[k]; !inline {
+			// The child process also gets references inside env_file values expanded.
+			if v, err = Expand(v, vars); err != nil {
+				return nil, fmt.Errorf("env %s: %w", k, err)
+			}
 		}
-		r.Env[k] = ev
+		r.Env[k] = v
+		if r.Secret[k] {
+			red.Add(v) // the value may come from a variable whose own name isn't secret
+		}
 	}
 
-	var err error
 	if r.Command, err = Expand(command, vars); err != nil {
 		return nil, fmt.Errorf("command: %w", err)
 	}

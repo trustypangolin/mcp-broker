@@ -2,9 +2,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -192,5 +194,75 @@ func TestCheckWarnsDuplicateConnectors(t *testing.T) {
 	}
 	if len(dups) != 1 || !strings.Contains(dups[0], "connectors.b") || !strings.Contains(dups[0], "same server as a") {
 		t.Errorf("issues: %v", dups)
+	}
+}
+
+func TestSetEntryDeletesFromInlineSection(t *testing.T) {
+	text := "agents: {a: {role: r}, b: {role: r}}   # who\nroles: {r: {connectors: [\"*\"]}}\n"
+	out, err := SetEntry([]byte(text), "agents", "b", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse(out, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, there := cfg.Agents["b"]; there || len(cfg.Agents) != 1 {
+		t.Fatalf("b not removed:\n%s", out)
+	}
+	if !strings.Contains(string(out), "agents: {a: {role: r}}") {
+		t.Errorf("layout changed:\n%s", out)
+	}
+	for _, text := range []string{"agents:\n", "roles: {}\n"} { // nothing to delete from
+		if out, err := SetEntry([]byte(text), "agents", "b", nil); err != nil || string(out) != text {
+			t.Errorf("SetEntry(%q) = %q, %v", text, out, err)
+		}
+	}
+}
+
+// Of several saves based on the same version, one wins and the rest are told.
+func TestWriteFileConcurrentSavesLoseNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broker.yaml")
+	os.WriteFile(path, []byte(editBase), 0o600)
+	const savers, rounds = 4, 25
+	saved := map[string]bool{}
+	for r := range rounds {
+		base, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := make([]error, savers)
+		name := func(i int) string { return fmt.Sprintf("c%d_%d", r, i) }
+		var wg sync.WaitGroup
+		for i := range savers {
+			out, err := SetEntry(base, "connectors", name(i), entry{Command: name(i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wg.Go(func() { errs[i] = WriteFile(path, out, Hash(base)) })
+		}
+		wg.Wait()
+		won := 0
+		for i, err := range errs {
+			switch {
+			case err == nil:
+				won++
+				saved[name(i)] = true
+			case !errors.Is(err, ErrChanged):
+				t.Fatalf("round %d: %v", r, err)
+			}
+		}
+		if won != 1 {
+			t.Fatalf("round %d: %d saves of one version reported success", r, won)
+		}
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range saved {
+		if _, ok := cfg.Connectors[name]; !ok {
+			t.Errorf("%s was reported saved but is missing", name)
+		}
 	}
 }

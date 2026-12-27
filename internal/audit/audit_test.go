@@ -68,3 +68,22 @@ func TestHashArgsStable(t *testing.T) {
 		t.Error("empty args should hash to empty")
 	}
 }
+
+func TestHashArgsTellsLargeNumbersApart(t *testing.T) {
+	if HashArgs(json.RawMessage(`{"id":9007199254740992}`)) == HashArgs(json.RawMessage(`{"id":9007199254740993}`)) {
+		t.Error("two ids above 2^53 hashed equal")
+	}
+}
+
+func TestCanonicalArgs(t *testing.T) {
+	for in, want := range map[string]string{
+		`{ "b": 9007199254740993, "a": 1.50 }`: `{"a":1.50,"b":9007199254740993}`,
+		`{"a":1,"a":2}`:                        `{"a":2}`,
+		`not json`:                             `not json`,
+		`{} {}`:                                `{} {}`,
+	} {
+		if got := string(CanonicalArgs(json.RawMessage(in))); got != want {
+			t.Errorf("CanonicalArgs(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

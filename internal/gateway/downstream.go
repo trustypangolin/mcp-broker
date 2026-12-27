@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/oauth"
 	"github.com/trustypangolin/mcp-broker/internal/proc"
@@ -170,7 +171,30 @@ func (d *downstream) connect(ctx context.Context) error {
 	d.lastUsed = time.Now()
 	d.mu.Unlock()
 	go d.g.remember(d.name, tools, serverMetaOf(sess.InitializeResult()))
+	go d.watch(sess)
 	return nil
+}
+
+// watch unloads the connector when its connection ends without the broker closing it (the
+// server crashed or exited), so that the next call starts it again.
+func (d *downstream) watch(sess *mcp.ClientSession) {
+	d.drop(sess, sess.Wait())
+}
+
+// drop unloads the connector if sess, whose connection ended with err, is still its session.
+func (d *downstream) drop(sess *mcp.ClientSession, err error) {
+	d.life.Lock()
+	defer d.life.Unlock()
+	if cur, _ := d.snapshot(); cur != sess {
+		return // closed by the broker
+	}
+	d.shutdown()
+	e := audit.Event{Kind: audit.KindExit, Connector: d.key, Detail: "connection ended; the next call starts it again"}
+	if err != nil {
+		e.Error = d.g.red.String(err.Error())
+	}
+	d.g.write(e)
+	d.g.log.Warn("connector stopped by itself", "connector", d.key, "err", e.Error)
 }
 
 func listTools(ctx context.Context, sess *mcp.ClientSession) ([]*mcp.Tool, error) {

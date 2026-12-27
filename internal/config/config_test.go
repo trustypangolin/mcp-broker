@@ -364,3 +364,50 @@ func TestStarterIsValid(t *testing.T) {
 		}
 	}
 }
+
+func TestBlankActionRejected(t *testing.T) {
+	_, err := Parse([]byte("roles:\n  r:\n    connectors: [\"*\"]\n    classes:\n      destructive:\n    profiles: {start: null}\n"), "")
+	if err == nil || !strings.Contains(err.Error(), "roles.r.classes.destructive") || !strings.Contains(err.Error(), "roles.r.profiles.start") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestResolveReferences(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), ".env")
+	os.WriteFile(envFile, []byte("API_KEY=from-the-file\nCRED=plainly-named\nROOT=/srv\nRAW=pa$$word\n"), 0o600)
+	red := redact.New()
+	r, err := Connector{Command: "x", EnvFile: envFile, Env: map[string]string{
+		"API_KEY": "${API_KEY}", // the env_file value of the same name
+		"TOKEN":   "${CRED}",    // secret by its own name only
+		"BASE":    "${ROOT}/app",
+		"DIR":     "${BASE}/data", // a reference to a reference
+	}, Args: []string{"--key=${API_KEY}", "${DIR}", "${RAW}"}}.Resolve(red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"API_KEY": "from-the-file", "TOKEN": "plainly-named", "DIR": "/srv/app/data"} {
+		if r.Env[k] != want {
+			t.Errorf("%s = %q, want %q", k, r.Env[k], want)
+		}
+	}
+	if got := strings.Join(r.Args, " "); got != "--key=from-the-file /srv/app/data pa$$word" {
+		t.Errorf("args = %s", got)
+	}
+	if got := red.String("plainly-named"); got != redact.Placeholder {
+		t.Errorf("a secret from a plainly named variable is not redacted: %s", got)
+	}
+
+	if got := red.String("set ${API_KEY}"); got != "set ${API_KEY}" {
+		t.Errorf("the reference itself is redacted: %s", got)
+	}
+
+	for _, env := range []map[string]string{
+		{"OTHER_KEY": "${OTHER_KEY}"},   // no env_file value to stand for
+		{"A": "${B}", "B": "${A}"},      // a loop
+		{"A": "${B}/x", "B": "${NONE}"}, // undefined further down
+	} {
+		if r, err := (Connector{Command: "x", EnvFile: envFile, Env: env}).Resolve(redact.New()); err == nil {
+			t.Errorf("%v resolved to %v", env, r.Env)
+		}
+	}
+}

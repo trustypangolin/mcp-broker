@@ -175,7 +175,7 @@ policy:
 ```
 
 Notes:
-- Variable expansion `${NAME}` resolves from `env_file` and `env` only, at plan time, and the plan shows the expanded value only for non-secret keys. Keys matching `*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*` are always redacted everywhere.
+- Variable expansion `${NAME}` resolves from `env_file` and `env` only, at plan time, and the plan shows the expanded value only for non-secret keys. Keys matching `*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*` are always redacted everywhere, including a value that comes from a variable with another name. In `env`, a variable that references its own name (`API_KEY: "${API_KEY}"`) gets the `env_file` value.
 - Policy match keys are `<connector>/<tool>` and `profile/<name>/<action>`. First match wins. Glob matching only.
 - Add `mcp-broker import --from <claude_desktop_config.json>` to seed `connectors` from an existing Claude Desktop MCP config.
 
@@ -241,6 +241,7 @@ Requirements:
 - Forward elicitation requests from downstream servers up to the client unchanged. This must work, because some servers (for example a ComfyUI MCP asking to confirm network exposure) depend on it.
 - Forward progress notifications and cancellations.
 - `idle_unload` stops a connector after inactivity.
+- A connector that crashes or exits is unloaded (audit kind `exit`); the next call starts it again. The call that was in flight fails and is not repeated.
 - Never modify tool results. Truncate only if over a configurable size, and say so in the result.
 
 ## Dashboard

@@ -182,14 +182,21 @@ func (c *Config) Validate() error {
 			// Selectors naming nothing are reported by Check, not here: removing the last
 			// connector with a tag must not make the whole config invalid.
 		}
-		for k := range r.Classes {
+		// yaml leaves a key with no value (`destructive:`) as an empty action, unparsed.
+		for k, a := range r.Classes {
 			if Class(k).Rank() == len(Classes) {
 				add("%s.classes: unknown class %q", p, k)
 			}
+			if a == "" {
+				add("%s.classes.%s: needs allow, approve or deny", p, k)
+			}
 		}
-		for k := range r.Profiles {
+		for k, a := range r.Profiles {
 			if !slices.Contains(ProfileActions, k) {
 				add("%s.profiles: unknown profile action %q", p, k)
+			}
+			if a == "" {
+				add("%s.profiles.%s: needs allow, approve or deny", p, k)
 			}
 		}
 		for i, rule := range r.Rules {
