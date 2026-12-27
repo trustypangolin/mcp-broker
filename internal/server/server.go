@@ -6,7 +6,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -107,8 +109,15 @@ func (g *gate) identify(next http.Handler) http.Handler {
 			return
 		}
 		if r.Header.Get("Origin") != "" {
-			// MCP clients do not send Origin; browsers always do on cross-origin requests.
-			g.refused(remote.Addr(), &identity.Error{Status: http.StatusForbidden, Detail: "browser request (Origin " + r.Header.Get("Origin") + ")"})
+			// MCP clients do not send Origin; browsers always do on cross-origin requests. The
+			// header is the sender's to choose, so it is logged but not what tells refusals apart.
+			src := remote.Addr().Unmap()
+			if !config.ContainsAddr(g.o.Identifier.Config().Server.AllowedSources, src) {
+				g.refused(src, "source", "source "+src.String()+" not in server.allowed_sources")
+				http.Error(w, "source not allowed", http.StatusForbidden)
+				return
+			}
+			g.refused(src, "origin", fmt.Sprintf("browser request (Origin %.200q)", r.Header.Get("Origin")))
 			http.Error(w, "browser requests are not accepted", http.StatusForbidden)
 			return
 		}
@@ -122,7 +131,7 @@ func (g *gate) identify(next http.Handler) http.Handler {
 			if ie == nil {
 				ie = &identity.Error{Status: http.StatusInternalServerError, Public: "identification failed", Detail: err.Error()}
 			}
-			g.refused(remote.Addr(), ie)
+			g.refused(remote.Addr(), ie.Detail, ie.Detail)
 			if ie.Status == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="mcp-broker"`)
 			}
@@ -139,7 +148,8 @@ func (g *gate) mcpOn(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := r.Context().Value(identKey{}).(identity.Identity)
 		if a, ok := g.o.Identifier.Config().Agents[id.Agent]; ok && a.MCPOff() {
-			g.refused(id.Source, &identity.Error{Status: http.StatusForbidden, Detail: "MCP is off for agent " + id.Agent})
+			detail := "MCP is off for agent " + id.Agent
+			g.refused(id.Source, detail, detail)
 			http.Error(w, "MCP is turned off for agent "+id.Agent+": use the HTTP API at /api/v1 (guide: /api/v1/skill.md)", http.StatusForbidden)
 			return
 		}
@@ -147,18 +157,29 @@ func (g *gate) mcpOn(next http.Handler) http.Handler {
 	})
 }
 
-func (g *gate) refused(src netip.Addr, e *identity.Error) {
-	key := src.String() + "|" + e.Detail
+// maxRefusals bounds the refusals remembered at once.
+const maxRefusals = 4096
+
+// refused audits a refused connection, at most once a minute for the same source and reason.
+func (g *gate) refused(src netip.Addr, reason, detail string) {
+	key := src.String() + "|" + reason
 	g.mu.Lock()
 	last, seen := g.refusals[key]
 	if seen && time.Since(last) < time.Minute {
 		g.mu.Unlock()
 		return
 	}
+	if len(g.refusals) >= maxRefusals {
+		maps.DeleteFunc(g.refusals, func(_ string, t time.Time) bool { return time.Since(t) >= time.Minute })
+		if len(g.refusals) >= maxRefusals { // a flood from many addresses; the log has plenty of it
+			g.mu.Unlock()
+			return
+		}
+	}
 	g.refusals[key] = time.Now()
 	g.mu.Unlock()
 	if g.o.Audit != nil {
-		g.o.Audit.Write(audit.Event{Kind: audit.KindConnection, Source: src.String(), Decision: "refused", Error: e.Detail})
+		g.o.Audit.Write(audit.Event{Kind: audit.KindConnection, Source: src.String(), Decision: "refused", Error: detail})
 	}
 }
 

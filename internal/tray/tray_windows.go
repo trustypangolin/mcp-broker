@@ -755,28 +755,34 @@ func (a *app) setNetworkAccess(lan bool) {
 	if port == "" {
 		port = "8765"
 	}
-	var prompt, host, args string
+	var prompt, host string
+	args := []string{"-Port", port}
 	if lan {
 		prompt = "Let other devices on your home network, WSL and containers reach the broker?\n\n" +
 			"Windows will ask for administrator approval to add firewall rules: TCP " + port + " on Private networks only " +
 			"(closed on public Wi-Fi), and on the WSL adapter. The broker then listens on all interfaces and restarts.\n\n" +
 			"Every connection still needs an agent token, and server.allowed_sources still applies."
-		host, args = "0.0.0.0", "-Port "+port
+		host = "0.0.0.0"
 	} else {
 		prompt = "Make the broker reachable from this PC only?\n\nWindows will ask for administrator approval to remove the firewall rules. The broker then listens on 127.0.0.1 and restarts. WSL, containers and other devices will lose access."
-		host, args = "127.0.0.1", "-Port "+port+" -Remove"
+		host, args = "127.0.0.1", append(args, "-Remove")
 	}
 	if messageBox(title, prompt, mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
 
-	script := filepath.Join(os.TempDir(), "mcp-broker-firewall.ps1")
-	if err := os.WriteFile(script, []byte(scripts.Firewall), 0o600); err != nil {
+	script, err := writeTemp("mcp-broker-firewall-*.ps1", scripts.Firewall)
+	if err != nil {
 		messageBox(title, err.Error(), mbOK|mbIconError)
 		return
 	}
 	defer os.Remove(script)
-	code, err := runElevated("powershell.exe", `-NoProfile -ExecutionPolicy Bypass -File "`+script+`" `+args)
+	exe, params, err := checkedScript(script, scripts.Firewall, args...)
+	if err != nil {
+		messageBox(title, err.Error(), mbOK|mbIconError)
+		return
+	}
+	code, err := runElevated(exe, params)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_CANCELLED) {
 			return // the user said no at the UAC prompt

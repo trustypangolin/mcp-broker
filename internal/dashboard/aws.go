@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"os/exec"
 	"regexp"
@@ -52,6 +53,24 @@ func awsProfileOf(c config.Connector) string {
 	return c.Env["AWS_PROFILE"]
 }
 
+// isAWSProxy reports whether a connector is AWS's signing proxy in front of AWS's managed
+// MCP server, in any region: the kind attachAWS writes, and the only kind it may rewrite.
+// Other servers often run as an AWS profile too.
+func isAWSProxy(c config.Connector) bool {
+	return slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "mcp-proxy-for-aws") }) &&
+		slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "https://aws-mcp.") })
+}
+
+// attachedAs returns the name of the connector attached for an AWS profile, or "".
+func attachedAs(cfg *config.Config, profile string) string {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Connectors)) {
+		if c := cfg.Connectors[name]; isAWSProxy(c) && awsProfileOf(c) == profile {
+			return name
+		}
+	}
+	return ""
+}
+
 type awsProfileView struct {
 	awsconfig.Profile
 	Attached string `json:"attached,omitempty"` // connector name, if attached
@@ -67,13 +86,8 @@ func (d *Dashboard) listAWS(w http.ResponseWriter, _ *http.Request) {
 	cfg := d.b.Config()
 	out := []awsProfileView{}
 	for _, p := range ps {
-		v := awsProfileView{Profile: p}
-		for name, c := range cfg.Connectors {
-			if awsProfileOf(c) == p.Name {
-				v.Attached = name
-				v.ReadOnly = c.ToolClasses["aws___run_script"] == config.Read
-			}
-		}
+		v := awsProfileView{Profile: p, Attached: attachedAs(cfg, p.Name)}
+		v.ReadOnly = cfg.Connectors[v.Attached].ToolClasses["aws___run_script"] == config.Read
 		out = append(out, v)
 	}
 	cfgPath, _ := awsconfig.Paths()
@@ -106,12 +120,7 @@ func (d *Dashboard) attachAWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := d.b.Config()
-	name := ""
-	for n, c := range cfg.Connectors {
-		if awsProfileOf(c) == profile {
-			name = n
-		}
-	}
+	name := attachedAs(cfg, profile)
 	if name == "" {
 		name = "aws-" + notName.ReplaceAllString(profile, "-")
 		if len(name) > 64 {

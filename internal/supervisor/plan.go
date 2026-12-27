@@ -127,12 +127,17 @@ func (s *Supervisor) Plan(name, action string) (Plan, error) {
 		if action == "update" {
 			for i, step := range p.Update {
 				var out []string
+				undefined := false
 				for _, tok := range step {
 					v, err := config.Expand(tok, res.Env)
 					if err != nil {
 						pl.Blocking = append(pl.Blocking, fmt.Sprintf("update step %d: %v", i+1, err))
+						undefined = true
 					}
 					out = append(out, red(v))
+				}
+				if !undefined && (len(out) == 0 || strings.TrimSpace(out[0]) == "") { // ${NAME} may expand to nothing
+					pl.Blocking = append(pl.Blocking, fmt.Sprintf("update step %d has no command", i+1))
 				}
 				pl.Steps = append(pl.Steps, out)
 			}

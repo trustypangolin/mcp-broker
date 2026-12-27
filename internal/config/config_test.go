@@ -411,3 +411,12 @@ func TestResolveReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyUpdateStepRejected(t *testing.T) {
+	for _, steps := range []string{"[[]]", "[[git, pull], []]", `[[""]]`} {
+		_, err := Parse([]byte("profiles:\n  p: {command: x, update: "+steps+"}\n"), "")
+		if err == nil || !strings.Contains(err.Error(), "profiles.p.update[") {
+			t.Errorf("update %s: %v", steps, err)
+		}
+	}
+}

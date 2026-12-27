@@ -972,7 +972,8 @@ function editConnector(name, def, classes, items, opts = {}) {
     field("Working directory", f.cwd));
   const rem = h("div", {},
     field("URL", f.url),
-    field("Headers", f.headers, "NAME=value, one per line. Values may use ${NAME} from the env file and are always treated as secret."));
+    field("Headers", f.headers, "NAME=value, one per line. Values may use ${NAME} from the env file and are always treated as secret." +
+      (def.oauth ? " This connector's oauth settings in broker.yaml are kept; an Authorization header replaces them." : "")));
   const sync = () => { local.hidden = f.kind.value !== "local"; rem.hidden = f.kind.value === "local"; };
   f.kind.addEventListener("change", sync);
   sync();
@@ -1035,6 +1036,8 @@ function editConnector(name, def, classes, items, opts = {}) {
           env_file: f.env_file.value.trim() || undefined,
           url: isLocal ? undefined : f.url.value.trim(),
           headers: isLocal ? undefined : kv(f.headers.value),
+          // Not editable here, but kept (and copied by Duplicate) unless a header replaces it.
+          oauth: isLocal || Object.keys(kv(f.headers.value) || {}).some((k) => k.toLowerCase() === "authorization") ? undefined : def.oauth,
           idle_unload: f.idle_unload.value.trim() || undefined,
           instance: f.instance.value || undefined,
           tool_classes: kv(f.tool_classes.value),

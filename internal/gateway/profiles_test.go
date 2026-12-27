@@ -2,13 +2,16 @@ package gateway
 
 import (
 	"encoding/json"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 )
 
@@ -121,5 +124,46 @@ func TestNetworkExposedStartAlwaysNeedsApproval(t *testing.T) {
 	}
 	if h.sup.Status("app").State != "stopped" {
 		t.Fatal("network-exposed start went ahead without approval")
+	}
+}
+
+// An agent that may not do something learns nothing about it from asking.
+func TestDeniedProfileActionShowsNoDetails(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0") // a process holding the profile's port
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	h := newHarness(t, "", func(cfg *config.Config) {
+		withProfile(false)(cfg)
+		p := cfg.Profiles["app"]
+		p.Ports = []int{l.Addr().(*net.TCPAddr).Port}
+		cfg.Profiles["app"] = p
+		r := cfg.Roles["coder"] // sees the profile, may do nothing with it
+		r.Profiles = map[string]config.Action{"status": config.Allow}
+		cfg.Roles["coder"] = r
+	})
+	pid := strconv.Itoa(os.Getpid())
+	h.as("coder")
+	for _, c := range []struct {
+		action string
+		extra  map[string]any
+	}{{"start", nil}, {"update", nil}, {"stop", nil}, {"stop", map[string]any{"kill_foreign": true}}} {
+		out, isErr := h.profile(c.action, c.extra)
+		if !isErr || !strings.Contains(out, "is not allowed") || strings.Contains(out, pid) || strings.Contains(out, "command:") {
+			t.Errorf("%s %v = %s", c.action, c.extra, out)
+		}
+	}
+	for _, e := range h.toolCalls() {
+		if e.Outcome != audit.OutcomeRefused || e.Decision != "deny" {
+			t.Errorf("audited as %+v", e)
+		}
+	}
+	// outsider may start but not see plans: it is told why, not the command line.
+	if out, isErr := h.as("outsider").profile("start", nil); !isErr || !strings.Contains(out, "cannot start app") || strings.Contains(out, "command:") {
+		t.Errorf("outsider start = %s", out)
+	}
+	if out, _ := h.as("owner").profile("start", nil); !strings.Contains(out, "command:") {
+		t.Errorf("owner may see the plan: %s", out)
 	}
 }

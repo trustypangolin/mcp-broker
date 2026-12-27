@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,5 +240,45 @@ func TestHealthz(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("healthz = %d", resp.StatusCode)
+	}
+}
+
+// The Origin header is the sender's to vary: it must not buy one audit line each.
+func TestBrowserRefusalsDoNotFloodTheLog(t *testing.T) {
+	f := newFixture(t)
+	for i := range 50 {
+		req, _ := http.NewRequest(http.MethodPost, f.url+"/mcp", strings.NewReader(initBody))
+		req.Header.Set("Origin", fmt.Sprintf("https://%d.example", i))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	data, _ := os.ReadFile(f.audit)
+	if n := strings.Count(string(data), "browser request"); n != 1 {
+		t.Errorf("%d refusals logged, want 1", n)
+	}
+}
+
+func TestRefusalsRememberedAreBounded(t *testing.T) {
+	g := &gate{refusals: map[string]time.Time{}}
+	a := netip.MustParseAddr("2001:db8::1")
+	for range 2 * maxRefusals {
+		g.refused(a, "source", "x")
+		a = a.Next()
+	}
+	if len(g.refusals) > maxRefusals {
+		t.Errorf("%d refusals remembered", len(g.refusals))
+	}
+	for k := range g.refusals { // once they age, new ones are recorded again
+		g.refusals[k] = time.Now().Add(-2 * time.Minute)
+	}
+	g.refused(a, "source", "x")
+	if len(g.refusals) != 1 {
+		t.Errorf("%d left after expiry, want 1", len(g.refusals))
 	}
 }

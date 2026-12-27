@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trustypangolin/mcp-broker/internal/approval"
 	"github.com/trustypangolin/mcp-broker/internal/audit"
@@ -49,6 +50,10 @@ func (f *fixture) adminLines() []audit.Event {
 func (f *fixture) expectOne(t *testing.T, step string, seen *int) audit.Event {
 	t.Helper()
 	lines := f.adminLines()
+	// A streamed response can reach the client in full just before its line is written.
+	for deadline := time.Now().Add(5 * time.Second); len(lines) <= *seen && time.Now().Before(deadline); lines = f.adminLines() {
+		time.Sleep(5 * time.Millisecond)
+	}
 	added := lines[min(*seen, len(lines)):]
 	*seen = len(lines)
 	if len(added) != 1 {

@@ -384,3 +384,13 @@ func TestRequiresPaths(t *testing.T) {
 		t.Fatalf("still blocked: %v", pl.Blocking)
 	}
 }
+
+func TestUpdateStepWithNoCommandIsBlocked(t *testing.T) {
+	f := newFixture(t, "sleep", `    update: [["${NOTHING}"]]`)
+	p := f.sup.opts.Config.Profiles["app"]
+	p.Env["NOTHING"] = ""
+	pl, err := f.sup.Plan("app", "update")
+	if err != nil || !strings.Contains(strings.Join(pl.Blocking, "\n"), "update step 1 has no command") {
+		t.Errorf("plan = %+v, %v", pl.Blocking, err)
+	}
+}

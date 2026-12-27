@@ -215,6 +215,11 @@ func (c *Config) Validate() error {
 		if pr.Command == "" {
 			add("%s.command: required", p)
 		}
+		for i, step := range pr.Update {
+			if len(step) == 0 || strings.TrimSpace(step[0]) == "" {
+				add("%s.update[%d]: empty step; each step is a command and its arguments", p, i)
+			}
+		}
 		for _, port := range pr.Ports {
 			if port <= 0 || port > 65535 {
 				add("%s.ports: invalid port %d", p, port)

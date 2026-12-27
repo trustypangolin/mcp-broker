@@ -141,10 +141,24 @@ func (d *Dashboard) putConnector(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "names are letters, digits, '.', '_' and '-'")
 		return
 	}
-	var f config.ConnectorEntry
-	if err := decode(r, &f); err != nil {
+	var body struct {
+		config.ConnectorEntry
+		OAuth json.RawMessage `json:"oauth"` // raw, to tell a missing block from null
+	}
+	if err := decode(r, &body); err != nil {
 		jsonError(w, http.StatusBadRequest, "bad body: "+err.Error())
 		return
+	}
+	f := body.ConnectorEntry
+	if body.OAuth != nil {
+		if err := json.Unmarshal(body.OAuth, &f.OAuth); err != nil {
+			jsonError(w, http.StatusBadRequest, "bad oauth: "+err.Error())
+			return
+		}
+	} else if f.URL != "" && !hasAuthorization(f.Headers) {
+		// The form has no OAuth fields: a save that doesn't mention the block keeps it.
+		// Sending null, or an Authorization header instead, removes it.
+		f.OAuth = d.b.Config().Connectors[name].OAuth
 	}
 	if (f.Command == "") == (f.URL == "") {
 		jsonError(w, http.StatusBadRequest, "set either a command (local server) or a URL (remote server)")
@@ -162,6 +176,15 @@ func (d *Dashboard) putConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.apply(w, "connectors", name, f)
+}
+
+func hasAuthorization(headers map[string]string) bool {
+	for k := range headers {
+		if strings.EqualFold(k, "Authorization") {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Dashboard) deleteConnector(w http.ResponseWriter, r *http.Request) {

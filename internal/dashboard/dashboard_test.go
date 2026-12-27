@@ -717,3 +717,63 @@ func TestAWSProfileOf(t *testing.T) {
 		}
 	}
 }
+
+// The connector form has no OAuth fields, so a save must not lose the block.
+func TestPutConnectorKeepsOAuth(t *testing.T) {
+	f := newFixture(t, base)
+	f.signIn()
+	put := func(body map[string]any) *config.OAuth {
+		t.Helper()
+		if st, out := f.do("PUT", "/ui/api/connectors/remote", body, nil); st != 200 {
+			t.Fatalf("put %v: %d %v", body, st, out)
+		}
+		return f.b.Config().Connectors["remote"].OAuth
+	}
+	const u = "https://mcp.example.com/mcp"
+	if o := put(map[string]any{"url": u, "oauth": map[string]any{"client_id": "abc", "scopes": []string{"read"}}}); o == nil {
+		t.Fatal("oauth not saved")
+	}
+	if o := put(map[string]any{"url": u, "description": "Edited"}); o == nil || o.ClientID != "abc" || !slices.Equal(o.Scopes, []string{"read"}) {
+		t.Fatalf("an edit changed oauth to %+v", o)
+	}
+	if o := put(map[string]any{"url": u, "oauth": nil}); o != nil {
+		t.Errorf("null kept oauth: %+v", o)
+	}
+	put(map[string]any{"url": u, "oauth": map[string]any{"client_id": "abc"}})
+	if o := put(map[string]any{"url": u, "headers": map[string]string{"Authorization": "Bearer ${T}"}}); o != nil {
+		t.Errorf("an Authorization header kept oauth: %+v", o)
+	}
+	put(map[string]any{"url": u, "oauth": map[string]any{"client_id": "abc"}})
+	if o := put(map[string]any{"command": "local.exe"}); o != nil {
+		t.Errorf("a local connector kept oauth: %+v", o)
+	}
+}
+
+// Another server running as the same AWS profile is not the attached proxy.
+func TestAttachAWSLeavesOtherConnectorsAlone(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "config"), []byte("[profile shared]\nregion = ap-southeast-2\n"), 0o600)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "none"))
+	f := newFixture(t, base)
+	f.signIn()
+	for name, body := range map[string]map[string]any{
+		"terraform": {"command": "terraform-mcp", "env": map[string]string{"AWS_PROFILE": "shared"}},
+		"agentcore": {"command": "uvx", "args": []string{"mcp-proxy-for-aws@latest", "https://x.gateway.example/mcp", "--profile", "shared"}},
+	} {
+		if st, out := f.do("PUT", "/ui/api/connectors/"+name, body, nil); st != 200 {
+			t.Fatalf("%s: %d %v", name, st, out)
+		}
+	}
+	_, out := f.do("GET", "/ui/api/aws", nil, nil)
+	if p := out["profiles"].([]any)[0].(map[string]any); p["attached"] != nil {
+		t.Errorf("listed as attached: %v", p)
+	}
+	if st, out := f.do("POST", "/ui/api/aws/shared/attach", map[string]any{}, nil); st != 200 {
+		t.Fatalf("attach: %d %v", st, out)
+	}
+	cns := f.b.Config().Connectors
+	if cns["terraform"].Command != "terraform-mcp" || len(cns["agentcore"].Args) != 4 || !isAWSProxy(cns["aws-shared"]) {
+		t.Errorf("connectors after attaching: %+v", cns)
+	}
+}

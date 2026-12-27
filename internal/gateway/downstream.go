@@ -127,7 +127,7 @@ func (d *downstream) connect(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		stderr := newRing(500, d.g.logFile(d.key))
+		stderr := newRing(500, d.g.logFile(d.key), d.g.red)
 		d.mu.Lock()
 		d.stderr = stderr
 		d.mu.Unlock()

@@ -13,6 +13,7 @@ import (
 	"github.com/trustypangolin/mcp-broker/internal/audit"
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/identity"
+	"github.com/trustypangolin/mcp-broker/internal/policy"
 	"github.com/trustypangolin/mcp-broker/internal/supervisor"
 )
 
@@ -78,6 +79,19 @@ func (g *Gateway) profileTool(ctx context.Context, req *mcp.CallToolRequest) (*m
 		g.write(ev)
 	}()
 
+	// Refuse before planning: a plan, and what blocks it, shows commands, paths and PIDs.
+	// The gates below decide again, knowing what the plan exposes, which can only be stricter.
+	switch a.Action {
+	case "start", "update", "stop":
+		action := a.Action
+		if action == "stop" && a.KillForeign {
+			action = "kill_foreign"
+		}
+		if dec := g.st().pol.Profile(id.Agent, a.Name, action, false); dec.Action == config.Deny {
+			return g.refuseProfile(&ev, id, a, action, dec), nil
+		}
+	}
+
 	switch a.Action {
 	case "status":
 		if res := g.gate(ctx, req, id, &ev, a, "status", supervisor.Plan{}); res != nil {
@@ -125,6 +139,9 @@ func (g *Gateway) profileTool(ctx context.Context, req *mcp.CallToolRequest) (*m
 			ev.Decision, ev.Detail, ev.Outcome = "blocked", strings.Join(pl.Blocking, "; "), audit.OutcomeRefused
 			g.write(ev)
 			msg := pl.Text()
+			if g.st().pol.Profile(id.Agent, a.Name, "plan", false).Action != config.Allow {
+				msg = fmt.Sprintf("cannot %s %s: %s", a.Action, a.Name, ev.Detail) // it may not see the plan itself
+			}
 			if pl.ForeignPID != 0 {
 				msg += "\nTo free the port, call profile with action stop and kill_foreign true (the user must approve)."
 			}
@@ -229,7 +246,12 @@ func (g *Gateway) gate(ctx context.Context, req *mcp.CallToolRequest, id identit
 		ev.Detail, ev.Outcome = "approved", audit.OutcomeRan
 		return nil
 	}
-	ev.Outcome = audit.OutcomeRefused
+	return g.refuseProfile(ev, id, a, action, dec)
+}
+
+// refuseProfile records and returns the answer to a profile action that policy denies.
+func (g *Gateway) refuseProfile(ev *audit.Event, id identity.Identity, a profileArgs, action string, dec policy.Decision) *mcp.CallToolResult {
+	ev.Decision, ev.Detail, ev.Outcome = string(config.Deny), dec.Reason, audit.OutcomeRefused
 	g.write(*ev)
 	return textResult(true, "%s %s is not allowed for %s (%s)", action, a.Name, id.Agent, dec.Reason)
 }
