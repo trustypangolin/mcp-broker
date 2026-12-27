@@ -207,13 +207,13 @@ func (g *Gateway) start(ctx context.Context, name, agent, why string) (*mcp.Clie
 		return nil, nil, fmt.Errorf("no connector %s", name)
 	}
 	start := time.Now()
-	wasLoaded := d.loaded()
-	if err := d.ensure(ctx); err != nil {
+	started, err := d.ensure(ctx)
+	if err != nil {
 		msg := g.red.String(err.Error())
 		g.write(audit.Event{Kind: audit.KindProcessStart, Connector: d.key, Error: msg, Detail: why, DurationMS: time.Since(start).Milliseconds()})
 		return nil, nil, fmt.Errorf("%s", msg)
 	}
-	if !wasLoaded {
+	if started {
 		e := audit.Event{Kind: audit.KindProcessStart, Connector: d.key, Detail: why, DurationMS: time.Since(start).Milliseconds()}
 		if p := d.process(); p != nil {
 			e.PID = p.PID()

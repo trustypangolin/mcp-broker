@@ -29,7 +29,14 @@ type downstream struct {
 	name string
 	cn   config.Connector
 
-	mu       sync.Mutex // guards everything below
+	// life serialises starting and stopping, which can take minutes. Only ensure, close and
+	// refreshTools take it, and nothing may take it while holding d.mu or g.mu.
+	life sync.Mutex
+
+	// mu guards the fields below. It is never held across I/O, so state can be read while the
+	// connector is starting; they are written with life held too, except tools, order and
+	// lastUsed. session is set only once the connector is ready for calls.
+	mu       sync.Mutex
 	session  *mcp.ClientSession
 	proc     *proc.Process
 	exited   chan struct{}
@@ -64,25 +71,26 @@ func callFrom(ctx context.Context) *call {
 // first run is the slow case.
 const connectTimeout = 2 * time.Minute
 
-// ensure connects if not connected. The caller must not hold d.mu.
-func (d *downstream) ensure(ctx context.Context) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.session != nil {
-		d.lastUsed = time.Now()
-		return nil
+// ensure connects if not connected, waiting for a start already under way. started reports
+// whether this call did the connecting. The caller must not hold d.mu.
+func (d *downstream) ensure(ctx context.Context) (started bool, err error) {
+	d.life.Lock()
+	defer d.life.Unlock()
+	if d.loaded() {
+		d.touch()
+		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	if err := d.connectLocked(ctx); err != nil {
-		d.closeLocked()
-		return err
+	if err := d.connect(ctx); err != nil {
+		d.shutdown()
+		return false, err
 	}
-	d.lastUsed = time.Now()
-	return nil
+	return true, nil
 }
 
-func (d *downstream) connectLocked(ctx context.Context) error {
+// connect starts the connector and publishes its session. The caller holds d.life.
+func (d *downstream) connect(ctx context.Context) error {
 	r, err := d.cn.Resolve(d.g.red)
 	if err != nil {
 		return err
@@ -118,18 +126,23 @@ func (d *downstream) connectLocked(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		d.stderr = newRing(500, d.g.logFile(d.key))
-		cmd.Stderr = d.stderr
+		stderr := newRing(500, d.g.logFile(d.key))
+		d.mu.Lock()
+		d.stderr = stderr
+		d.mu.Unlock()
+		cmd.Stderr = stderr
 		p, err := proc.Start(cmd, proc.Options{})
 		if err != nil {
 			return fmt.Errorf("starting %s: %w", d.name, err)
 		}
-		d.proc = p
-		d.exited = make(chan struct{})
-		go func(exited chan struct{}) {
+		exited := make(chan struct{})
+		d.mu.Lock()
+		d.proc, d.exited = p, exited
+		d.mu.Unlock()
+		go func() {
 			cmd.Wait()
 			close(exited)
-		}(d.exited)
+		}()
 		transport = &mcp.IOTransport{Reader: stdout, Writer: stdin}
 	}
 
@@ -146,12 +159,16 @@ func (d *downstream) connectLocked(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("connecting to %s: %w%s", d.name, err, d.stderrTail())
 	}
-	d.session = sess
 	tools, err := listTools(ctx, sess)
 	if err != nil {
+		sess.Close() // not published yet, so shutdown would miss it
 		return fmt.Errorf("listing tools of %s: %w", d.name, err)
 	}
+	d.mu.Lock()
+	d.session = sess
 	d.setTools(tools)
+	d.lastUsed = time.Now()
+	d.mu.Unlock()
 	go d.g.remember(d.name, tools, serverMetaOf(sess.InitializeResult()))
 	return nil
 }
@@ -172,6 +189,7 @@ func listTools(ctx context.Context, sess *mcp.ClientSession) ([]*mcp.Tool, error
 	}
 }
 
+// setTools replaces the tool list. The caller holds d.mu.
 func (d *downstream) setTools(tools []*mcp.Tool) {
 	d.tools = make(map[string]*mcp.Tool, len(tools))
 	d.order = d.order[:0]
@@ -183,9 +201,10 @@ func (d *downstream) setTools(tools []*mcp.Tool) {
 }
 
 func (d *downstream) refreshTools() {
-	d.mu.Lock()
-	sess := d.session
-	d.mu.Unlock()
+	// A server may announce a change while it is still starting: wait for the session.
+	d.life.Lock()
+	sess, _ := d.snapshot()
+	d.life.Unlock()
 	if sess == nil {
 		return
 	}
@@ -227,33 +246,40 @@ func (d *downstream) loaded() bool {
 	return d.session != nil
 }
 
-// close disconnects and, for local connectors, makes sure the process tree is gone.
-func (d *downstream) close() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.closeLocked()
+// close disconnects and, for local connectors, makes sure the process tree is gone. It
+// waits for a start under way, and reports whether the connector was loaded.
+func (d *downstream) close() bool {
+	d.life.Lock()
+	defer d.life.Unlock()
+	return d.shutdown()
 }
 
 // gracefulExit is how long a local server gets to exit after stdin closes.
 const gracefulExit = 5 * time.Second
 
-func (d *downstream) closeLocked() {
-	if d.session != nil {
-		d.session.Close()
-		d.session = nil
+// shutdown is close for a caller that holds d.life.
+func (d *downstream) shutdown() bool {
+	d.mu.Lock()
+	sess, p, exited, stderr := d.session, d.proc, d.exited, d.stderr
+	d.session, d.tools, d.order = nil, nil, nil
+	d.mu.Unlock()
+	if sess != nil {
+		sess.Close()
 	}
-	if d.proc != nil {
+	if p != nil {
 		select {
-		case <-d.exited:
+		case <-exited:
 		case <-time.After(gracefulExit):
 		}
-		d.proc.Kill() // always: the root exiting does not mean its children did
+		p.Kill() // always: the root exiting does not mean its children did
+		d.mu.Lock()
 		d.proc = nil
+		d.mu.Unlock()
 	}
-	if d.stderr != nil {
-		d.stderr.Close()
+	if stderr != nil {
+		stderr.Close()
 	}
-	d.tools, d.order = nil, nil
+	return sess != nil
 }
 
 // idleSince reports when the connector was last used, if loaded.

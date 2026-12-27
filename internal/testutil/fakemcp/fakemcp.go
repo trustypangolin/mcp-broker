@@ -6,6 +6,7 @@ package fakemcp
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -20,7 +21,10 @@ const (
 	ModeCurrent = "current"
 	// ModeLegacy pins 2025-11-25 (elicitation via server-initiated requests).
 	ModeLegacy = "legacy"
-	envSleep   = "FAKEMCP_SLEEPER"
+	// ModeHang never answers the handshake, like a server still installing itself. It
+	// creates the EnvCalls file once it is running, and exits when stdin closes.
+	ModeHang = "hang"
+	envSleep = "FAKEMCP_SLEEPER"
 	// EnvCalls names a file get_echo appends each call's text to, so a test can tell
 	// whether a call reached the server.
 	EnvCalls = "FAKEMCP_CALLS"
@@ -38,6 +42,14 @@ func MaybeRun() {
 	mode := os.Getenv(envMode)
 	if mode == "" {
 		return
+	}
+	if mode == ModeHang {
+		if err := os.WriteFile(os.Getenv(EnvCalls), nil, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "fakemcp:", err)
+			os.Exit(1)
+		}
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	}
 	opts := &mcp.ServerOptions{}
 	if mode == ModeLegacy {

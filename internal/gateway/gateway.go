@@ -120,10 +120,9 @@ func (g *Gateway) Reload(cfg *config.Config) []string {
 	g.mu.Unlock()
 	var keys []string
 	for _, d := range stale {
-		if d.loaded() {
+		if d.close() {
 			keys = append(keys, d.key)
 		}
-		d.close()
 	}
 	slices.Sort(keys)
 	return keys
@@ -198,11 +197,7 @@ func (g *Gateway) Unload(key string) bool {
 	g.mu.Lock()
 	d, ok := g.conns[key]
 	g.mu.Unlock()
-	if !ok || !d.loaded() {
-		return false
-	}
-	d.close()
-	return true
+	return ok && d.close()
 }
 
 // Close unloads every connector, stopping their processes.
@@ -386,16 +381,16 @@ func (g *Gateway) loadable(ctx context.Context, id identity.Identity, name strin
 		}
 	}
 	start := time.Now()
-	wasLoaded := d.loaded()
-	if err := d.ensure(ctx); err != nil {
+	started, err := d.ensure(ctx)
+	if err != nil {
 		msg := g.red.String(err.Error())
 		g.write(audit.Event{Kind: audit.KindProcessStart, Agent: id.Agent, Connector: d.key, Error: msg, DurationMS: time.Since(start).Milliseconds()})
 		return nil, textResult(true, "connector %s failed to start: %s", name, msg)
 	}
-	if !wasLoaded {
+	if started {
 		e := audit.Event{Kind: audit.KindProcessStart, Agent: id.Agent, Connector: d.key, DurationMS: time.Since(start).Milliseconds()}
-		if d.proc != nil {
-			e.PID = d.proc.PID()
+		if p := d.process(); p != nil {
+			e.PID = p.PID()
 		}
 		g.write(e)
 	}
