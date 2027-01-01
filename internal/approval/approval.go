@@ -233,6 +233,19 @@ func (q *Queue) Consume(id string, b Binding) error {
 	return nil
 }
 
+// RenameAgent moves an agent's entries to its new name, so it is still recognised as the one
+// that asked. A call already waiting under the old name no longer matches its entry, and is
+// refused rather than run.
+func (q *Queue) RenameAgent(oldName, newName string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, e := range q.entries {
+		if e.Agent == oldName {
+			e.Agent = newName
+		}
+	}
+}
+
 // List returns entries newest first; pendingOnly limits it to undecided plans.
 func (q *Queue) List(pendingOnly bool) []Entry {
 	q.mu.Lock()

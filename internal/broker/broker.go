@@ -328,6 +328,16 @@ func (b *Broker) AdminToken() string { return b.admin }
 // Tokens is the agent token store.
 func (b *Broker) Tokens() *identity.Store { return b.ident.Store() }
 
+// Identify resolves an agent token, applying the agent's match conditions.
+func (b *Broker) Identify(remote, local netip.AddrPort, token string) (identity.Identity, error) {
+	return b.ident.Identify(remote, local, token)
+}
+
+// CheckMatch reports whether a connection meets agent's match conditions.
+func (b *Broker) CheckMatch(remote, local netip.AddrPort, agent string) error {
+	return b.ident.CheckMatch(remote, local, agent)
+}
+
 // Logger is the broker's logger.
 func (b *Broker) Logger() *slog.Logger { return b.log }
 

@@ -156,6 +156,9 @@ func keepLabels(e config.ConnectorEntry, old config.Connector) config.ConnectorE
 	if old.Group != "" {
 		e.Group = old.Group
 	}
+	if old.Template != "" {
+		e.Template = old.Template
+	}
 	return e
 }
 
@@ -193,6 +196,7 @@ func awsEntry(p *awsconfig.Profile, readOnly bool) config.ConnectorEntry {
 	e := config.ConnectorEntry{
 		Description: awsDescription(p, readOnly),
 		Group:       "AWS",
+		Template:    "aws",
 		Tags:        []string{"aws"},
 		Command:     cmd,
 		Args:        awsProxyArgs(*p),

@@ -53,6 +53,8 @@ type AdminAuditor struct {
 	Log    *audit.Log
 	Config func() *config.Config
 	Logger *slog.Logger
+	// Actor names who sent an audited request, when that is known; nil means never.
+	Actor func(*http.Request) string
 
 	mu     sync.Mutex
 	failed map[string]time.Time // source|action → last failed sign-in recorded
@@ -84,6 +86,9 @@ func (a *AdminAuditor) Wrap(pattern, action, channel string, before bool, h http
 		r = r.WithContext(context.WithValue(r.Context(), noteKey{}, note))
 		ev := audit.Event{Kind: audit.KindAdmin, Action: expand(action, r), Target: defaultTarget(pattern, action, r),
 			Source: SourceOf(r), Channel: ChannelOf(r, channel)}
+		if a.Actor != nil {
+			ev.Actor = a.Actor(r)
+		}
 		if before {
 			ev.Detail = "requested"
 			a.Write(ev)

@@ -15,10 +15,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +43,10 @@ type Backend interface {
 	server.Control
 	Approvals() *approval.Queue
 	Tokens() *identity.Store
+	// Identify resolves an agent token, applying the agent's match conditions.
+	Identify(remote, local netip.AddrPort, token string) (identity.Identity, error)
+	// CheckMatch reports whether a connection meets agent's match conditions.
+	CheckMatch(remote, local netip.AddrPort, agent string) error
 	AdminToken() string
 	Logger() *slog.Logger
 	// Tools lists a connector's tools, live or as last seen.
@@ -68,26 +75,37 @@ const (
 // scripts are never inline.
 const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"
 
+type dashSession struct {
+	exp     time.Time
+	agent   string // "" for master dashboard token / one-time code
+	tokenID string // agent token ID; revocation ends the session
+}
+
 // Dashboard serves /ui.
 type Dashboard struct {
 	b   Backend
 	aud *server.AdminAuditor
 
 	mu       sync.Mutex
-	sessions map[string]time.Time // id → expiry
-	codes    map[string]time.Time // one-time login code → expiry
+	sessions map[string]dashSession // id → session
+	codes    map[string]time.Time   // one-time login code → expiry
 }
 
 // New returns a Dashboard for b.
 func New(b Backend) *Dashboard {
 	aud := &server.AdminAuditor{Log: b.AuditLog(), Config: b.Config, Logger: b.Logger()}
-	return &Dashboard{b: b, aud: aud, sessions: map[string]time.Time{}, codes: map[string]time.Time{}}
+	d := &Dashboard{b: b, aud: aud, sessions: map[string]dashSession{}, codes: map[string]time.Time{}}
+	aud.Actor = func(r *http.Request) string {
+		s, _ := d.sessionOf(r)
+		return s.agent
+	}
+	return d
 }
 
 // signedIn records a dashboard sign-in.
-func (d *Dashboard) signedIn(r *http.Request, how string) {
+func (d *Dashboard) signedIn(r *http.Request, agent, how string) {
 	d.aud.Write(audit.Event{Kind: audit.KindAdmin, Action: "login.ok", Source: server.SourceOf(r),
-		Channel: server.ChanDashboard, Outcome: audit.OutcomeRan, Detail: how})
+		Channel: server.ChanDashboard, Outcome: audit.OutcomeRan, Actor: agent, Detail: how})
 }
 
 func randomID() string {
@@ -120,29 +138,81 @@ func (d *Dashboard) redeem(code string) bool {
 	return ok && time.Now().Before(exp)
 }
 
-func (d *Dashboard) newSession() string {
+func (d *Dashboard) newSession(agent, tokenID string) string {
 	id := randomID()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := time.Now()
-	for k, exp := range d.sessions {
-		if now.After(exp) {
+	for k, s := range d.sessions {
+		if now.After(s.exp) {
 			delete(d.sessions, k)
 		}
 	}
-	d.sessions[id] = now.Add(sessionTTL)
+	d.sessions[id] = dashSession{exp: now.Add(sessionTTL), agent: agent, tokenID: tokenID}
 	return id
 }
 
-func (d *Dashboard) validSession(r *http.Request) bool {
+// sessionOf returns the request's session. An agent's session lasts only while its role is
+// an admin role, its token exists, and the request comes from where the token may be used.
+func (d *Dashboard) sessionOf(r *http.Request) (dashSession, bool) {
 	c, err := r.Cookie(cookieName)
 	if err != nil {
-		return false
+		return dashSession{}, false
 	}
 	d.mu.Lock()
+	s, ok := d.sessions[c.Value]
+	d.mu.Unlock()
+	if !ok || !time.Now().Before(s.exp) {
+		return dashSession{}, false
+	}
+	if s.agent != "" {
+		cfg := d.b.Config()
+		if _, exists := cfg.Agents[s.agent]; !exists || !d.sessionIsAdmin(s) {
+			return dashSession{}, false
+		}
+		remote, local, err := connAddrs(r)
+		if err != nil || d.b.CheckMatch(remote, local, s.agent) != nil {
+			return dashSession{}, false
+		}
+		if st := d.b.Tokens(); st != nil && s.tokenID != "" {
+			if !slices.ContainsFunc(st.List(), func(e identity.TokenEntry) bool { return e.ID == s.tokenID && e.Agent == s.agent }) {
+				return dashSession{}, false
+			}
+		}
+	}
+	return s, true
+}
+
+// renameSessions keeps an agent's sessions signed in under its new name.
+func (d *Dashboard) renameSessions(oldName, newName string) {
+	d.mu.Lock()
 	defer d.mu.Unlock()
-	exp, ok := d.sessions[c.Value]
-	return ok && time.Now().Before(exp)
+	for id, s := range d.sessions {
+		if s.agent == oldName {
+			s.agent = newName
+			d.sessions[id] = s
+		}
+	}
+}
+
+func (d *Dashboard) validSession(r *http.Request) bool {
+	_, ok := d.sessionOf(r)
+	return ok
+}
+
+func (d *Dashboard) sessionRole(s dashSession) string {
+	if s.agent == "" {
+		return ""
+	}
+	return d.b.Config().Agents[s.agent].Role
+}
+
+func (d *Dashboard) sessionIsAdmin(s dashSession) bool {
+	if s.agent == "" {
+		return true
+	}
+	role := d.sessionRole(s)
+	return role != "" && slices.Contains(d.b.Config().Dashboard.AdminRoles, role)
 }
 
 func remoteAddr(r *http.Request) (netip.Addr, bool) {
@@ -151,6 +221,17 @@ func remoteAddr(r *http.Request) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return ap.Addr().Unmap(), true
+}
+
+// connAddrs is both ends of the request's connection, as agent match conditions need them.
+func connAddrs(r *http.Request) (remote, local netip.AddrPort, err error) {
+	if remote, err = netip.ParseAddrPort(r.RemoteAddr); err != nil {
+		return remote, local, err
+	}
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		local, err = netip.ParseAddrPort(a.String())
+	}
+	return remote, local, err
 }
 
 // level is who may use an endpoint.
@@ -171,6 +252,12 @@ func (d *Dashboard) allowed(r *http.Request, lv level) bool {
 		return false
 	}
 	return lv == viewer || config.ContainsAddr(cfg.Dashboard.AdminFrom, src)
+}
+
+// isAdmin reports whether the request may use admin endpoints: source and session both.
+func (d *Dashboard) isAdmin(r *http.Request) bool {
+	s, ok := d.sessionOf(r)
+	return ok && d.sessionIsAdmin(s) && d.allowed(r, admin)
 }
 
 // sameOrigin rejects requests a browser marked as coming from another site.
@@ -194,8 +281,13 @@ func (d *Dashboard) api(lv level, h http.HandlerFunc) http.Handler {
 			jsonError(w, http.StatusForbidden, "not allowed from this address")
 			return
 		}
-		if !d.validSession(r) {
+		sess, ok := d.sessionOf(r)
+		if !ok {
 			jsonError(w, http.StatusUnauthorized, "sign in again")
+			return
+		}
+		if lv == admin && !d.sessionIsAdmin(sess) {
+			jsonError(w, http.StatusForbidden, "role "+d.sessionRole(sess)+" does not have admin access")
 			return
 		}
 		if r.Method != http.MethodGet && (r.Header.Get(csrfHeader) == "" || !sameOrigin(r)) {
@@ -244,21 +336,32 @@ func (d *Dashboard) Mount(mux *http.ServeMux) {
 	d.route(mux, "POST /ui/api/update", admin, "broker.update", d.applyUpdate)
 	d.route(mux, "GET /ui/api/connectors", admin, "", d.listConnectors)
 	d.route(mux, "PUT /ui/api/connectors/{name}", admin, "connector.put", d.putConnector)
+	d.route(mux, "POST /ui/api/connectors/{name}/rename", admin, "connector.rename", d.renameConnector)
 	d.route(mux, "DELETE /ui/api/connectors/{name}", admin, "connector.delete", d.deleteConnector)
 	d.route(mux, "POST /ui/api/connectors/{key}/unload", admin, "connector.unload", d.unload)
 	d.route(mux, "POST /ui/api/connectors/{name}/oauth/{action}", admin, "connector.{action}", d.oauthAction)
 	d.route(mux, "POST /ui/api/groups", admin, "group.set", d.setGroup)
 	d.route(mux, "PUT /ui/api/groups/{name}", admin, "group.describe", d.putGroupDescription)
+	d.route(mux, "POST /ui/api/templates", admin, "template.set", d.setTemplate)
 	d.route(mux, "POST /ui/api/import/plan", admin, server.NotAudited, d.importPlan)
 	d.route(mux, "POST /ui/api/import/apply", admin, "config.import", d.importApply)
 	d.route(mux, "GET /ui/api/aws", admin, "", d.listAWS)
 	d.route(mux, "POST /ui/api/aws/{profile}/attach", admin, "connector.attach_aws", d.attachAWS)
 	d.route(mux, "GET /ui/api/agents", admin, "", d.listAgents)
 	d.route(mux, "PUT /ui/api/agents/{name}", admin, "agent.put", d.putAgent)
+	d.route(mux, "POST /ui/api/agents/{name}/rename", admin, "agent.rename", d.renameAgent)
 	d.route(mux, "DELETE /ui/api/agents/{name}", admin, "agent.delete", d.deleteAgent)
 	d.route(mux, "GET /ui/api/roles", admin, "", d.listRoles)
 	d.route(mux, "PUT /ui/api/roles/{name}", admin, "role.put", d.putRole)
+	d.route(mux, "POST /ui/api/roles/{name}/rename", admin, "role.rename", d.renameRole)
+	d.route(mux, "POST /ui/api/roles/{name}/profile", admin, "role.profile", d.setRoleProfile)
 	d.route(mux, "DELETE /ui/api/roles/{name}", admin, "role.delete", d.deleteRole)
+	d.route(mux, "GET /ui/api/floors", admin, "", d.listFloors)
+	d.route(mux, "PUT /ui/api/floors", admin, "policy.floors", d.putFloors)
+	d.route(mux, "GET /ui/api/auth", admin, "", d.getAuth)
+	d.route(mux, "PUT /ui/api/auth/server", admin, "auth.server", d.putAuthServer)
+	d.route(mux, "PUT /ui/api/auth/dashboard", admin, "auth.dashboard", d.putAuthDashboard)
+	d.route(mux, "PUT /ui/api/auth/admin-roles", admin, "policy.admin_roles", d.putAdminRoles)
 	d.route(mux, "GET /ui/api/settings/approvals", admin, "", d.getApprovalSettings)
 	d.route(mux, "PUT /ui/api/settings/approvals", admin, "settings.approvals", d.putApprovalSettings)
 	d.route(mux, "POST /ui/api/agents/{name}/tokens", admin, "token.create", d.createToken)
@@ -291,9 +394,9 @@ func (d *Dashboard) index(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
-func (d *Dashboard) setSession(w http.ResponseWriter, r *http.Request) {
+func (d *Dashboard) setSession(w http.ResponseWriter, r *http.Request, agent, tokenID string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: d.newSession(), Path: "/ui", MaxAge: int(sessionTTL.Seconds()),
+		Name: cookieName, Value: d.newSession(agent, tokenID), Path: "/ui", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
 	})
 }
@@ -305,8 +408,8 @@ func (d *Dashboard) loginPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if code := r.URL.Query().Get("code"); code != "" {
 		if d.redeem(code) {
-			d.setSession(w, r)
-			d.signedIn(r, "one-time code")
+			d.setSession(w, r, "", "")
+			d.signedIn(r, "", "one-time code")
 			dest := "/ui/"
 			if page := r.URL.Query().Get("page"); validName.MatchString(page) {
 				dest += "#" + page
@@ -340,26 +443,54 @@ func (d *Dashboard) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := strings.TrimSpace(r.PostFormValue("token"))
-	if subtle.ConstantTimeCompare([]byte(tok), []byte(d.b.AdminToken())) != 1 {
-		d.b.Logger().Warn("dashboard sign-in failed", "source", r.RemoteAddr)
-		d.aud.Failed(r, "login.failed", server.ChanDashboard, "wrong admin token")
-		time.Sleep(500 * time.Millisecond)
-		d.loginForm(w, "That is not the admin token.")
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(d.b.AdminToken())) == 1 {
+		d.setSession(w, r, "", "")
+		d.signedIn(r, "", "admin token")
+		http.Redirect(w, r, "/ui/", http.StatusSeeOther)
 		return
 	}
-	d.setSession(w, r)
-	d.signedIn(r, "admin token")
-	http.Redirect(w, r, "/ui/", http.StatusSeeOther)
+	id, err := d.identify(r, tok)
+	if err == nil {
+		d.setSession(w, r, id.Agent, id.TokenID)
+		d.signedIn(r, id.Agent, "agent "+id.Agent+" (role "+id.Role+")")
+		http.Redirect(w, r, "/ui/", http.StatusSeeOther)
+		return
+	}
+	d.b.Logger().Warn("dashboard sign-in failed", "source", r.RemoteAddr, "err", err)
+	d.aud.Failed(r, "login.failed", server.ChanDashboard, err.Error())
+	time.Sleep(500 * time.Millisecond)
+	d.loginForm(w, "That is not the admin token, or an agent token that may sign in from here.")
+}
+
+// identify resolves an agent token used to sign in. It must pass the same match conditions
+// as on /mcp, and its role must be an admin role: any signed-in session can answer
+// approvals, so a lesser agent could otherwise approve its own calls.
+func (d *Dashboard) identify(r *http.Request, tok string) (identity.Identity, error) {
+	if tok == "" {
+		return identity.Identity{}, errors.New("wrong token")
+	}
+	remote, local, err := connAddrs(r)
+	if err != nil {
+		return identity.Identity{}, err
+	}
+	id, err := d.b.Identify(remote, local, tok)
+	if err != nil {
+		return identity.Identity{}, err
+	}
+	if id.Agent == "" || !d.sessionIsAdmin(dashSession{agent: id.Agent}) {
+		return identity.Identity{}, fmt.Errorf("agent %s: role %s is not in dashboard.admin_roles", id.Agent, id.Role)
+	}
+	return id, nil
 }
 
 func (d *Dashboard) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		d.mu.Lock()
-		_, had := d.sessions[c.Value]
+		s, had := d.sessions[c.Value]
 		delete(d.sessions, c.Value)
 		d.mu.Unlock()
 		if had {
-			d.aud.Write(audit.Event{Kind: audit.KindAdmin, Action: "logout", Source: server.SourceOf(r), Channel: server.ChanDashboard, Outcome: audit.OutcomeRan})
+			d.aud.Write(audit.Event{Kind: audit.KindAdmin, Action: "logout", Actor: s.agent, Source: server.SourceOf(r), Channel: server.ChanDashboard, Outcome: audit.OutcomeRan})
 		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/ui", MaxAge: -1})
@@ -399,10 +530,13 @@ func decode(r *http.Request, v any) error {
 }
 
 func (d *Dashboard) status(w http.ResponseWriter, r *http.Request) {
+	sess, _ := d.sessionOf(r)
 	writeJSON(w, struct {
 		server.Status
-		Admin bool `json:"admin"`
-	}{d.b.Status(), d.allowed(r, admin)})
+		Admin bool   `json:"admin"`
+		Agent string `json:"agent,omitempty"`
+		Role  string `json:"role,omitempty"`
+	}{d.b.Status(), d.isAdmin(r), sess.agent, d.sessionRole(sess)})
 }
 
 func (d *Dashboard) listApprovals(w http.ResponseWriter, r *http.Request) {
@@ -416,11 +550,17 @@ func (d *Dashboard) decide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// "Always allow" edits policy, so it needs the admin session, not just a viewer.
-	if body.Always && (!body.Approve || !d.allowed(r, admin)) {
+	if body.Always && (!body.Approve || !d.isAdmin(r)) {
 		jsonError(w, http.StatusForbidden, "always allow needs an approval from a signed-in admin")
 		return
 	}
 	server.NoteAdmin(r).Action = server.DecideAction(body.Approve)
+	if sess, _ := d.sessionOf(r); body.Approve && sess.agent != "" {
+		if e, ok := d.b.Approvals().Get(r.PathValue("id")); ok && e.Agent == sess.agent {
+			jsonError(w, http.StatusForbidden, "an agent can't approve its own request; sign in with the admin token")
+			return
+		}
+	}
 	e, err := d.b.Approvals().Decide(r.PathValue("id"), body.Approve, config.ChanDashboard)
 	switch {
 	case errors.Is(err, approval.ErrUnknown):

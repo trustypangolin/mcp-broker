@@ -99,34 +99,52 @@ func (id *Identifier) Identify(remote, local netip.AddrPort, token string) (Iden
 		return Identity{}, refuse(http.StatusUnauthorized, "invalid token", "token %s names agent %q which is not in config", entry.ID, entry.Agent)
 	}
 	ident := Identity{Agent: entry.Agent, Role: agent.Role, TokenID: entry.ID, Source: src}
+	if err := id.checkMatch(&ident, agent, remote, local); err != nil {
+		return Identity{}, err
+	}
+	return ident, nil
+}
 
+// CheckMatch reports whether a connection meets agentName's match conditions, for a caller
+// that has already authenticated the agent another way (a dashboard session).
+func (id *Identifier) CheckMatch(remote, local netip.AddrPort, agentName string) error {
+	agent, ok := id.cfg.Load().Agents[agentName]
+	if !ok {
+		return refuse(http.StatusUnauthorized, "unknown agent", "agent %q is not in config", agentName)
+	}
+	return id.checkMatch(&Identity{Agent: agentName, Source: remote.Addr().Unmap()}, agent, remote, local)
+}
+
+// checkMatch applies agent's match conditions, filling in ident's process details.
+func (id *Identifier) checkMatch(ident *Identity, agent config.Agent, remote, local netip.AddrPort) error {
+	src := ident.Source
 	const notHere = "token not valid from here"
 	if len(agent.Match.From) > 0 && !config.ContainsAddr(agent.Match.From, src) {
-		return Identity{}, refuse(http.StatusForbidden, notHere, "agent %s token used from %s, outside match.from", entry.Agent, src)
+		return refuse(http.StatusForbidden, notHere, "agent %s token used from %s, outside match.from", ident.Agent, src)
 	}
 
 	if len(agent.Match.Process) > 0 {
 		if !src.IsLoopback() {
-			return Identity{}, refuse(http.StatusForbidden, notHere, "agent %s has process conditions but connected from non-loopback %s", entry.Agent, src)
+			return refuse(http.StatusForbidden, notHere, "agent %s has process conditions but connected from non-loopback %s", ident.Agent, src)
 		}
 		pid, err := id.connOwner(remote, local)
 		if err != nil {
-			return Identity{}, refuse(http.StatusForbidden, notHere, "agent %s: cannot find owning process: %v", entry.Agent, err)
+			return refuse(http.StatusForbidden, notHere, "agent %s: cannot find owning process: %v", ident.Agent, err)
 		}
 		procs, err := id.chain(pid)
 		if err != nil {
-			return Identity{}, refuse(http.StatusForbidden, notHere, "agent %s: cannot read process chain of pid %d: %v", entry.Agent, pid, err)
+			return refuse(http.StatusForbidden, notHere, "agent %s: cannot read process chain of pid %d: %v", ident.Agent, pid, err)
 		}
 		ident.PID = pid
 		for _, p := range procs {
 			ident.Process = append(ident.Process, p.Path)
 		}
 		if !matchesChain(agent.Match.Process, procs) {
-			return Identity{}, refuse(http.StatusForbidden, notHere, "agent %s token used by pid %d (%s), which matches no match.process pattern",
-				entry.Agent, pid, strings.Join(ident.Process, " < "))
+			return refuse(http.StatusForbidden, notHere, "agent %s token used by pid %d (%s), which matches no match.process pattern",
+				ident.Agent, pid, strings.Join(ident.Process, " < "))
 		}
 	}
-	return ident, nil
+	return nil
 }
 
 func matchesChain(patterns []string, procs []procinfo.Proc) bool {

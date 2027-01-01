@@ -46,6 +46,13 @@ func (c *Config) Validate() error {
 	if c.Server.MaxResultBytes < 0 {
 		add("server.max_result_bytes: must be positive")
 	}
+	for _, r := range c.Dashboard.AdminRoles {
+		if r == AnonymousRole {
+			add("dashboard.admin_roles: %q cannot be an admin role", r)
+		} else if _, ok := c.Roles[r]; !ok {
+			add("dashboard.admin_roles: unknown role %q", r)
+		}
+	}
 	if o := c.Audit.OnError; o != AuditRefuse && o != AuditContinue {
 		add("audit.on_error: %q is not refuse or continue", o)
 	}
@@ -315,6 +322,11 @@ func (c *Config) Check() []Issue {
 			continue
 		}
 		checkCommand(p, r.Command, r.Cwd, issue)
+		if pr.Connector != "" {
+			if _, ok := c.Connectors[pr.Connector]; !ok {
+				issue(true, p+".connector", "unknown plugin %q", pr.Connector)
+			}
+		}
 		if pr.Detach {
 			issue(true, p+".detach", "not supported yet: the run still stops when the broker exits")
 		}

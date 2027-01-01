@@ -30,3 +30,28 @@ func TestMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestSamePrefix(t *testing.T) {
+	cases := []struct {
+		pattern string
+		want    bool
+	}{
+		{"*", true},
+		{"*/*", true},
+		{"*/*delete*", true},
+		{"*delete*", true},
+		{"other/*", true},
+		{"profile/*/start", true},
+		{"imap*/delete_*", false},
+		{"imap*", false},
+		{"i?ap/x", false},
+		{"IMAP/x", false},
+		{"mail/x", false},
+		{"*ap/x", false},
+	}
+	for _, c := range cases {
+		if got := SamePrefix(c.pattern, "imap/", "mail/"); got != c.want {
+			t.Errorf("SamePrefix(%q) = %v, want %v", c.pattern, got, c.want)
+		}
+	}
+}

@@ -99,6 +99,10 @@ Optional `rules:` (first match wins, glob on `<connector>/<tool>`) override the 
 for specific tools *within the role*. Tools that resolve to `deny` are also removed from the
 tool list `load_connector` returns, which saves context and avoids tempting the model.
 
+Connectors with the same `template:` can share rules, matched on `template:<name>/<tool>`. A
+rule naming the connector overrides its template. A wildcard rule such as `*/*` that also
+matches can only make the template's result stricter.
+
 ### Default roles
 
 | Role | Intended for | Connectors | read | write | destructive | external | spend | exec | Profiles |
@@ -153,8 +157,11 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
 - Agents can never change broker config, agents, roles or tokens through MCP. Adding a
   connector means "run this command", so it is only possible from the tray or the dashboard
   admin pages.
-- Dashboard admin pages (config, agents, tokens) are only reachable from loopback with the
-  admin token. Approvals and run status are reachable from `allowed_sources`, so the phone works.
+- Dashboard admin pages (config, agents, tokens) are only reachable from
+  `dashboard.admin_from` (loopback by default) with the admin token, or with the token of an
+  agent whose role is in `dashboard.admin_roles` (none by default), under that agent's `match`
+  conditions. Such an agent can change any setting, so list only roles you trust fully. It
+  still can't approve its own requests, and no other agent can sign in. Approvals and run status are reachable from `allowed_sources`, so the phone works.
 - Starting a profile with `network_exposed` (or a non-loopback `--listen`) → at least `approve`.
 - `kill_foreign` (stopping a process the broker did not start) → at least `approve`.
 - Secret redaction everywhere (env values, tokens, `headers` of HTTP connectors). HTTP
@@ -163,8 +170,8 @@ decision (`final = max(role decision, matching floor)`). Use them for invariants
 - Every change made from the dashboard, the admin API, the CLI or the tray menu writes one
   `admin` audit line naming the action, its target, the channel and the source address,
   and so does every dashboard sign-in. Failed sign-ins are recorded at most once a minute
-  per source. It does not say *who*: everyone signs in with the same admin token (see
-  section 7). Not recorded as `admin`: `mcp-broker init`, which writes the first config
+  per source. `actor` names the agent when one signed in with its own token; otherwise it
+  does not say *who*, since everyone shares the admin token (see section 7). Not recorded as `admin`: `mcp-broker init`, which writes the first config
   before there is a log, and hand edits to `broker.yaml` or `tokens.yaml`, which show only
   as `config_changed` when the broker reloads. Tray menu changes are recorded but not
   refused while the log fails.
@@ -209,8 +216,8 @@ values, tokens, header values the broker holds) are shown as `<redacted>`, even 
 escaped them. Argument names are not hidden. A `key` or `token` an agent sends is shown
 unless its value is one of those secrets. The approval binds the full arguments either way.
 
-Everyone who answers on the dashboard has signed in with the same admin token, so the audit
-log records the channel that answered, not a person.
+People who answer on the dashboard share one admin token, so the audit log records the
+channel that answered, not a person. An admin-role agent's answer is recorded with its name.
 
 Waiting: a call answered outside the client blocks for `approvals.wait` (default 25 s), then
 returns `pending_approval` with `retry_after_seconds` (`approvals.check_every`, default 15 s)

@@ -20,6 +20,7 @@ import (
 type profileInfo struct {
 	Name        string           `json:"name"`
 	Description string           `json:"description,omitempty"`
+	Connector   string           `json:"connector,omitempty"`
 	State       supervisor.State `json:"state"`
 	Ports       []int            `json:"ports,omitempty"`
 }
@@ -35,9 +36,10 @@ func (g *Gateway) listProfiles(_ context.Context, req *mcp.CallToolRequest) (*mc
 	id := g.opts.Identity(req)
 	out := []profileInfo{}
 	if g.opts.Supervisor != nil {
+		cfg := g.st().cfg
 		for _, st := range g.opts.Supervisor.List() {
 			if g.profileVisible(id.Agent, st.Profile) {
-				out = append(out, profileInfo{st.Profile, st.Description, st.State, st.Ports})
+				out = append(out, profileInfo{st.Profile, st.Description, cfg.Profiles[st.Profile].Connector, st.State, st.Ports})
 			}
 		}
 	}

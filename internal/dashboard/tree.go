@@ -46,6 +46,7 @@ type treeTool struct {
 type treeConnector struct {
 	Name        string        `json:"name"`
 	Group       string        `json:"group,omitempty"`
+	Template    string        `json:"template,omitempty"`
 	Description string        `json:"description,omitempty"`
 	Live        bool          `json:"live"`
 	Seen        time.Time     `json:"seen,omitzero"`  // when the tool list was taken; zero: never ran
@@ -58,6 +59,33 @@ type treeConnector struct {
 	Tokens     int  `json:"tokens"`
 	FullTokens int  `json:"full_tokens"`
 	Sized      bool `json:"sized"`
+}
+
+type treeTemplate struct {
+	Name       string        `json:"name"`
+	Connectors []string      `json:"connectors"`
+	Rule       config.Action `json:"rule,omitempty"` // template:<name>/*
+	Tools      []treeTool    `json:"tools"`
+}
+
+type treeProfileAction struct {
+	Name   string        `json:"name"`
+	Action config.Action `json:"action"`
+	Reason string        `json:"reason"`
+	Rule   config.Action `json:"rule,omitempty"`
+	Floor  config.Action `json:"floor,omitempty"`
+}
+
+type treeProfile struct {
+	Name            string              `json:"name"`
+	Group           string              `json:"group,omitempty"`
+	Description     string              `json:"description,omitempty"`
+	Connector       string              `json:"connector,omitempty"`
+	State           string              `json:"state,omitempty"`
+	Visible         bool                `json:"visible"`
+	BlockedByPlugin bool                `json:"blocked_by_plugin,omitempty"`
+	Rule            config.Action       `json:"rule,omitempty"` // profile/<name>/*
+	Actions         []treeProfileAction `json:"actions"`
 }
 
 // toolUse is what the audit log says an agent did with a tool.
@@ -91,31 +119,74 @@ func (d *Dashboard) tree(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"agents": agents}
 
+	roleParam := r.URL.Query().Get("role")
 	agent := r.URL.Query().Get("agent")
-	if _, ok := cfg.Agents[agent]; !ok {
+	var roleName string
+	var role config.Role
+	var useAgents []string
+	var ctxAgent string
+	switch {
+	case roleParam != "":
+		rl, ok := cfg.Roles[roleParam]
+		if !ok {
+			writeJSON(w, out)
+			return
+		}
+		roleName, role = roleParam, rl
+		useAgents = byRole[roleName]
+		if len(useAgents) > 0 {
+			ctxAgent = useAgents[0]
+		}
+	case agent != "":
+		if _, ok := cfg.Agents[agent]; !ok {
+			writeJSON(w, out)
+			return
+		}
+		roleName, role = pol.Role(agent)
+		useAgents = []string{agent}
+		ctxAgent = agent
+	default:
 		writeJSON(w, out)
 		return
 	}
-	roleName, role := pol.Role(agent)
 	exact := map[string]config.Action{}
 	for _, ru := range role.Rules {
 		if _, dup := exact[ru.Match]; !dup {
 			exact[ru.Match] = ru.Action
 		}
 	}
-	use := d.toolUse(agent)
+	use := d.toolUse(useAgents...)
 	conns := []treeConnector{}
-	for _, name := range pol.VisibleConnectors(agent) {
+	tmplConns := map[string][]string{}
+	tmplTools := map[string]map[string]treeTool{}
+	for _, name := range pol.VisibleConnectorsForRole(role) {
 		cn := cfg.Connectors[name]
 		list := d.b.Tools(name)
-		c := treeConnector{Name: name, Group: cn.Group, Description: cn.Description, Live: list.Live,
+		c := treeConnector{Name: name, Group: cn.Group, Template: cn.Template, Description: cn.Description, Live: list.Live,
 			Seen: list.Seen, Rule: exact[name+"/*"], Tools: []treeTool{}}
+		if cn.Template != "" {
+			tmplConns[cn.Template] = append(tmplConns[cn.Template], name)
+			if tmplTools[cn.Template] == nil {
+				tmplTools[cn.Template] = map[string]treeTool{}
+			}
+		}
 		for _, t := range list.Tools {
-			dec := pol.Tool(agent, name, t.Name, t.Annotations())
+			dec := pol.ToolForRole(roleName, role, name, t.Name, t.Annotations())
 			c.Tools = append(c.Tools, treeTool{
 				Name: t.Name, Description: t.Description, Class: dec.Class, Action: dec.Action,
 				Reason: dec.Reason, Rule: exact[name+"/"+t.Name], Floor: dec.Floor, toolUse: use[name+"/"+t.Name],
 			})
+			if cn.Template != "" {
+				if _, seen := tmplTools[cn.Template][t.Name]; !seen {
+					// Use the generic (non-connector-override) class for the shared template view.
+					baseClass := policy.Classify(config.Connector{}, t.Name, t.Annotations())
+					tdec := pol.TemplateToolForRole(roleName, role, cn.Template, t.Name, baseClass)
+					tmplTools[cn.Template][t.Name] = treeTool{
+						Name: t.Name, Description: t.Description, Class: tdec.Class, Action: tdec.Action,
+						Reason: tdec.Reason, Rule: exact["template:"+cn.Template+"/"+t.Name], Floor: tdec.Floor,
+					}
+				}
+			}
 		}
 		slices.SortFunc(c.Tools, func(a, b treeTool) int { return strings.Compare(a.Name, b.Name) })
 		size, line := map[string]int{}, map[string]int{}
@@ -137,8 +208,62 @@ func (d *Dashboard) tree(w http.ResponseWriter, r *http.Request) {
 		}
 		conns = append(conns, c)
 	}
-	out["agent"], out["role"], out["connectors"] = agent, roleName, conns
-	out["broker_tokens"] = tokens(d.b.BrokerContextBytes(agent))
+	profStates := map[string]string{}
+	if sup := d.b.Supervisor(); sup != nil {
+		for _, ps := range sup.List() {
+			profStates[ps.Profile] = string(ps.State)
+		}
+	}
+	profs := []treeProfile{}
+	for _, pName := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		pr := cfg.Profiles[pName]
+		blocked := false
+		if pr.Connector != "" {
+			if cn, ok := cfg.Connectors[pr.Connector]; !ok || !role.Sees(pr.Connector, cn) {
+				blocked = true
+			}
+		}
+		tp := treeProfile{
+			Name: pName, Group: pr.Group, Description: pr.Description, Connector: pr.Connector,
+			State: profStates[pName], BlockedByPlugin: blocked, Rule: exact["profile/"+pName+"/*"],
+			Visible: pol.ProfileForRole(roleName, role, pName, "status", false).Visible,
+			Actions: []treeProfileAction{},
+		}
+		for _, act := range config.ProfileActions {
+			dec := pol.ProfileForRole(roleName, role, pName, act, pr.NetworkExposed)
+			fl := dec.Floor
+			if act == "kill_foreign" || (act == "start" && pr.NetworkExposed) {
+				fl = config.Stricter(fl, config.Approve)
+			}
+			tp.Actions = append(tp.Actions, treeProfileAction{
+				Name: act, Action: dec.Action, Reason: dec.Reason,
+				Rule: exact["profile/"+pName+"/"+act], Floor: fl,
+			})
+		}
+		profs = append(profs, tp)
+	}
+	templates := []treeTemplate{}
+	for _, tName := range slices.Sorted(maps.Keys(tmplConns)) {
+		tls := make([]treeTool, 0, len(tmplTools[tName]))
+		for _, tt := range tmplTools[tName] {
+			tls = append(tls, tt)
+		}
+		slices.SortFunc(tls, func(a, b treeTool) int { return strings.Compare(a.Name, b.Name) })
+		templates = append(templates, treeTemplate{
+			Name: tName, Connectors: tmplConns[tName], Rule: exact["template:"+tName+"/*"], Tools: tls,
+		})
+	}
+	roleAgents := byRole[roleName]
+	if roleAgents == nil {
+		roleAgents = []string{}
+	}
+	out["role"], out["role_agents"], out["connectors"], out["templates"], out["profiles"] = roleName, roleAgents, conns, templates, profs
+	if agent != "" {
+		out["agent"] = agent
+	}
+	if ctxAgent != "" {
+		out["broker_tokens"] = tokens(d.b.BrokerContextBytes(ctxAgent))
+	}
 	writeJSON(w, out)
 }
 
@@ -146,9 +271,16 @@ func (d *Dashboard) tree(w http.ResponseWriter, r *http.Request) {
 // tokenize differently, so the dashboard always shows it as an estimate.
 func tokens(bytes int) int { return (bytes + 3) / 4 }
 
-// toolUse tallies an agent's tool calls from the end of the audit log, by connector/tool.
-func (d *Dashboard) toolUse(agent string) map[string]toolUse {
+// toolUse tallies tool calls from the end of the audit log for the given agents, by connector/tool.
+func (d *Dashboard) toolUse(agents ...string) map[string]toolUse {
 	out := map[string]toolUse{}
+	if len(agents) == 0 {
+		return out
+	}
+	want := map[string]bool{}
+	for _, a := range agents {
+		want[a] = true
+	}
 	f, err := os.Open(d.b.Config().Audit.Path)
 	if err != nil {
 		return out
@@ -164,7 +296,7 @@ func (d *Dashboard) toolUse(agent string) map[string]toolUse {
 			TS                                                      time.Time
 			Kind, Agent, Connector, Tool, Decision, Detail, Outcome string
 		}
-		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Kind != "tool_call" || e.Agent != agent || e.Tool == "" {
+		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Kind != "tool_call" || !want[e.Agent] || e.Tool == "" {
 			continue
 		}
 		if e.Decision == string(config.Deny) || e.Outcome == audit.OutcomeRefused {
@@ -192,12 +324,15 @@ func (d *Dashboard) toolUse(agent string) map[string]toolUse {
 	return out
 }
 
-// setRule sets or clears (action "") a role rule for one connector's tool, or for all of a
-// connector's tools (tool "*").
+// setRule sets or clears (action "") a role rule for one connector's tool, for all of a
+// connector's tools (tool "*"), for a template's tool (template + tool), or for a profile
+// action (profile + tool).
 func (d *Dashboard) setRule(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Role      string        `json:"role"`
 		Connector string        `json:"connector"`
+		Template  string        `json:"template"`
+		Profile   string        `json:"profile"`
 		Tool      string        `json:"tool"`
 		Action    config.Action `json:"action"`
 	}
@@ -205,7 +340,89 @@ func (d *Dashboard) setRule(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "bad body: "+err.Error())
 		return
 	}
+	if body.Profile != "" {
+		d.writeProfileRule(w, r, body.Role, body.Profile, body.Tool, body.Action)
+		return
+	}
+	if body.Template != "" {
+		d.writeTemplateRule(w, r, body.Role, body.Template, body.Tool, body.Action)
+		return
+	}
 	d.writeRule(w, r, body.Role, body.Connector, body.Tool, body.Action)
+}
+
+func (d *Dashboard) writeTemplateRule(w http.ResponseWriter, r *http.Request, role, tmpl, tool string, action config.Action) {
+	cfg := d.b.Config()
+	if _, ok := cfg.Roles[role]; !ok {
+		jsonError(w, http.StatusNotFound, "no such role")
+		return
+	}
+	if !validName.MatchString(tmpl) {
+		jsonError(w, http.StatusBadRequest, "invalid template name")
+		return
+	}
+	if tool == "" || strings.ContainsAny(tool, "/\r\n") || (tool != "*" && strings.ContainsAny(tool, "*?[")) {
+		jsonError(w, http.StatusBadRequest, "tool is a tool name, or * for all of the template's tools")
+		return
+	}
+	switch action {
+	case "", config.Allow, config.Approve, config.Deny:
+	default:
+		jsonError(w, http.StatusBadRequest, "action is allow, approve, deny, or empty to inherit")
+		return
+	}
+	data, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	match := "template:" + tmpl + "/" + tool
+	n := server.NoteAdmin(r)
+	n.Action, n.Target = "rule.set", role
+	n.Detail = match + " → " + cmp.Or(string(action), "inherit") + n.Detail
+	out, err := config.SetRule(data, role, match, action)
+	if err != nil {
+		jsonError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	d.write(w, cfg.Path, out, config.Hash(data))
+}
+
+func (d *Dashboard) writeProfileRule(w http.ResponseWriter, r *http.Request, role, profile, actionName string, action config.Action) {
+	cfg := d.b.Config()
+	if _, ok := cfg.Roles[role]; !ok {
+		jsonError(w, http.StatusNotFound, "no such role")
+		return
+	}
+	if _, ok := cfg.Profiles[profile]; !ok {
+		jsonError(w, http.StatusNotFound, "no such profile")
+		return
+	}
+	if actionName != "*" && !slices.Contains(config.ProfileActions, actionName) {
+		jsonError(w, http.StatusBadRequest, "action is a profile action or * for all actions")
+		return
+	}
+	switch action {
+	case "", config.Allow, config.Approve, config.Deny:
+	default:
+		jsonError(w, http.StatusBadRequest, "action is allow, approve, deny, or empty to inherit")
+		return
+	}
+	data, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	match := "profile/" + profile + "/" + actionName
+	n := server.NoteAdmin(r)
+	n.Action, n.Target = "rule.set", role
+	n.Detail = match + " → " + cmp.Or(string(action), "inherit") + n.Detail
+	out, err := config.SetRule(data, role, match, action)
+	if err != nil {
+		jsonError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	d.write(w, cfg.Path, out, config.Hash(data))
 }
 
 func (d *Dashboard) writeRule(w http.ResponseWriter, r *http.Request, role, connector, tool string, action config.Action) {

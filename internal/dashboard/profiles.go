@@ -2,18 +2,23 @@ package dashboard
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/trustypangolin/mcp-broker/internal/config"
+	"github.com/trustypangolin/mcp-broker/internal/policy"
 	"github.com/trustypangolin/mcp-broker/internal/server"
 	"github.com/trustypangolin/mcp-broker/internal/supervisor"
 )
 
 type profileView struct {
 	supervisor.Status
-	Group string `json:"group,omitempty"`
+	Group     string   `json:"group,omitempty"`
+	Connector string   `json:"connector,omitempty"`
+	Roles     []string `json:"roles,omitempty"`
 	// Def is the entry as broker.yaml has it, for the edit form (admins only).
 	Def    *config.ProfileEntry `json:"def,omitempty"`
 	Issues []string             `json:"issues,omitempty"`
@@ -21,7 +26,8 @@ type profileView struct {
 
 func (d *Dashboard) listProfiles(w http.ResponseWriter, r *http.Request) {
 	cfg := d.b.Config()
-	isAdmin := d.allowed(r, admin)
+	pol := policy.New(cfg)
+	isAdmin := d.isAdmin(r)
 	var data []byte
 	issues := map[string][]string{}
 	if isAdmin {
@@ -33,11 +39,18 @@ func (d *Dashboard) listProfiles(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	roleNames := slices.Sorted(maps.Keys(cfg.Roles))
 	out := []profileView{}
 	for _, st := range d.b.Supervisor().List() {
-		v := profileView{Status: st, Group: cfg.Profiles[st.Profile].Group}
+		pr := cfg.Profiles[st.Profile]
+		v := profileView{Status: st, Group: pr.Group, Connector: pr.Connector}
 		if isAdmin {
 			v.Issues = issues[st.Profile]
+			for _, rn := range roleNames {
+				if pol.ProfileForRole(rn, cfg.Roles[rn], st.Profile, "status", false).Visible {
+					v.Roles = append(v.Roles, rn)
+				}
+			}
 			var e config.ProfileEntry
 			if ok, err := config.GetEntry(data, "profiles", st.Profile, &e); ok && err == nil {
 				v.Def = &e
@@ -45,7 +58,11 @@ func (d *Dashboard) listProfiles(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, map[string]any{"profiles": out, "admin": isAdmin})
+	res := map[string]any{"profiles": out, "admin": isAdmin}
+	if isAdmin {
+		res["connectors"] = slices.Sorted(maps.Keys(cfg.Connectors))
+	}
+	writeJSON(w, res)
 }
 
 // putProfile adds or replaces a profile. A running profile keeps the definition it was

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -73,9 +74,15 @@ func (b *backend) Status() server.Status      { return server.Status{Version: "t
 func (b *backend) Unload(string) bool         { return false }
 func (b *backend) Approvals() *approval.Queue { return b.q }
 func (b *backend) Tokens() *identity.Store    { return b.tokens }
-func (b *backend) AuditLog() *audit.Log       { return b.aud }
-func (b *backend) AdminToken() string         { return "admintoken" }
-func (b *backend) Logger() *slog.Logger       { return slog.New(slog.DiscardHandler) }
+func (b *backend) Identify(remote, local netip.AddrPort, token string) (identity.Identity, error) {
+	return identity.New(b.Config(), b.tokens).Identify(remote, local, token)
+}
+func (b *backend) CheckMatch(remote, local netip.AddrPort, agent string) error {
+	return identity.New(b.Config(), b.tokens).CheckMatch(remote, local, agent)
+}
+func (b *backend) AuditLog() *audit.Log { return b.aud }
+func (b *backend) AdminToken() string   { return "admintoken" }
+func (b *backend) Logger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 func (b *backend) Discover(_ context.Context, name, _ string) (gateway.ToolList, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -775,5 +782,154 @@ func TestAttachAWSLeavesOtherConnectorsAlone(t *testing.T) {
 	cns := f.b.Config().Connectors
 	if cns["terraform"].Command != "terraform-mcp" || len(cns["agentcore"].Args) != 4 || !isAWSProxy(cns["aws-shared"]) {
 		t.Errorf("connectors after attaching: %+v", cns)
+	}
+}
+
+func TestAgentsTabFirst(t *testing.T) {
+	f := newFixture(t, base)
+	f.signIn()
+	resp, err := f.client.Get(f.url + "/ui/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("index status: %d", resp.StatusCode)
+	}
+	html := string(body)
+	agentsIdx := strings.Index(html, `data-page="agents"`)
+	pluginsIdx := strings.Index(html, `data-page="connectors" data-admin>Plugins</a>`)
+	runnersIdx := strings.Index(html, `data-page="profiles">Runners</a>`)
+	rolesIdx := strings.Index(html, `data-page="roles"`)
+	policiesIdx := strings.Index(html, `data-page="tools" data-admin>Policies</a>`)
+	approvalsIdx := strings.Index(html, `data-page="approvals"`)
+	authIdx := strings.Index(html, `data-page="auth" data-admin>Auth</a>`)
+	configIdx := strings.Index(html, `data-page="config"`)
+	if agentsIdx < 0 || pluginsIdx < 0 || runnersIdx < 0 || rolesIdx < 0 || policiesIdx < 0 || approvalsIdx < 0 || authIdx < 0 || configIdx < 0 ||
+		!(agentsIdx < pluginsIdx && pluginsIdx < runnersIdx && runnersIdx < rolesIdx && rolesIdx < policiesIdx && policiesIdx < approvalsIdx && approvalsIdx < authIdx && authIdx < configIdx) {
+		t.Fatalf("unexpected tab order (agents=%d, plugins=%d, runners=%d, roles=%d, policies=%d, approvals=%d, auth=%d, config=%d)",
+			agentsIdx, pluginsIdx, runnersIdx, rolesIdx, policiesIdx, approvalsIdx, authIdx, configIdx)
+	}
+}
+
+func TestAuthSettingsAndAgentTokenLogin(t *testing.T) {
+	f := newFixture(t, `agents:
+  desktop: {role: admin-owner}
+  lan: {role: viewer}
+roles:
+  admin-owner: {connectors: ["*"], classes: {read: allow}}
+  viewer: {connectors: ["*"], classes: {read: allow}}
+connectors:
+  fake: {command: fake.exe}
+audit: {path: audit.jsonl}
+`)
+	f.signIn()
+
+	// GET /ui/api/auth returns server + dashboard sections and client_ip.
+	st, out := f.do("GET", "/ui/api/auth", nil, nil)
+	if st != 200 || out["client_ip"] == "" {
+		t.Fatalf("GET auth: %d %v", st, out)
+	}
+
+	// Self-lockout protection refuses removing caller's own IP from allowed_sources or admin_from.
+	if st, _ := f.do("PUT", "/ui/api/auth/server", map[string]any{
+		"listen": "127.0.0.1:8765", "allowed_sources": []string{"192.168.1.0/24"}, "firewall_profile": "private",
+	}, nil); st != http.StatusBadRequest {
+		t.Fatalf("server lockout guard: %d, want 400", st)
+	}
+	if st, _ := f.do("PUT", "/ui/api/auth/dashboard", map[string]any{
+		"admin_from": []string{"192.168.1.0/24"},
+	}, nil); st != http.StatusBadRequest {
+		t.Fatalf("dashboard lockout guard: %d, want 400", st)
+	}
+
+	// Valid updates succeed and persist in config.
+	if st, out := f.do("PUT", "/ui/api/auth/server", map[string]any{
+		"listen": "127.0.0.1:8765", "allowed_sources": []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8"}, "firewall_profile": "private",
+	}, nil); st != 200 {
+		t.Fatalf("PUT auth/server: %d %v", st, out)
+	}
+	if st, out := f.do("PUT", "/ui/api/auth/dashboard", map[string]any{
+		"admin_from": []string{"127.0.0.0/8", "::1/128", "192.168.176.20/32"},
+	}, nil); st != 200 {
+		t.Fatalf("PUT auth/dashboard: %d %v", st, out)
+	}
+	if st, out := f.do("PUT", "/ui/api/auth/admin-roles", map[string]any{
+		"admin_roles": []string{"admin-owner"},
+	}, nil); st != 200 {
+		t.Fatalf("PUT auth/admin-roles: %d %v", st, out)
+	}
+	if !slices.Equal(f.b.Config().Dashboard.AdminRoles, []string{"admin-owner"}) {
+		t.Fatalf("admin_roles = %v", f.b.Config().Dashboard.AdminRoles)
+	}
+
+	// Issue tokens for desktop (admin-owner) and lan (viewer).
+	_, dt := f.do("POST", "/ui/api/agents/desktop/tokens", map[string]any{"label": "test"}, nil)
+	_, lt := f.do("POST", "/ui/api/agents/lan/tokens", map[string]any{"label": "test"}, nil)
+	desktopTok, desktopID := dt["token"].(string), dt["id"].(string)
+	lanTok := lt["token"].(string)
+
+	loginAs := func(tok string) *http.Client {
+		jar, _ := cookiejar.New(nil)
+		cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := cl.PostForm(f.url+"/ui/login", url.Values{"token": {tok}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("agent login status %d, want 303", resp.StatusCode)
+		}
+		return cl
+	}
+	call := func(cl *http.Client, method, path string, body any) (int, map[string]any) {
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, f.url+path, r)
+		req.Header.Set("X-Mcpb", "1")
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// desktop (admin-owner) gets admin: true and can access /ui/api/auth, but cannot remove its own role.
+	dc := loginAs(desktopTok)
+	if st, m := call(dc, "GET", "/ui/api/status", nil); st != 200 || m["admin"] != true || m["agent"] != "desktop" || m["role"] != "admin-owner" {
+		t.Fatalf("desktop status: %d %v", st, m)
+	}
+	if st, _ := call(dc, "GET", "/ui/api/auth", nil); st != 200 {
+		t.Fatalf("desktop GET auth: %d, want 200", st)
+	}
+	if st, _ := call(dc, "PUT", "/ui/api/auth/admin-roles", map[string]any{"admin_roles": []string{}}); st != http.StatusBadRequest {
+		t.Fatalf("desktop self-lockout admin_roles: %d, want 400", st)
+	}
+
+	// lan's role is not an admin role, so its token can't sign in at all.
+	jar, _ := cookiejar.New(nil)
+	lc := &http.Client{Jar: jar}
+	if resp, err := lc.PostForm(f.url+"/ui/login", url.Values{"token": {lanTok}}); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	if st, _ := call(lc, "GET", "/ui/api/approvals", nil); st != http.StatusUnauthorized {
+		t.Fatalf("lan GET approvals: %d, want 401", st)
+	}
+
+	// Revoking desktop's token immediately invalidates its dashboard session.
+	if st, _ := f.do("DELETE", "/ui/api/tokens/"+desktopID, nil, nil); st != 200 {
+		t.Fatalf("revoke desktop token: %d", st)
+	}
+	if st, _ := call(dc, "GET", "/ui/api/status", nil); st != http.StatusUnauthorized {
+		t.Fatalf("revoked desktop session status: %d, want 401", st)
 	}
 }

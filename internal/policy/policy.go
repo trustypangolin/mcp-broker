@@ -5,6 +5,7 @@ package policy
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/trustypangolin/mcp-broker/internal/config"
 	"github.com/trustypangolin/mcp-broker/internal/glob"
@@ -64,9 +65,15 @@ func (e *Engine) Visible(agent, connector string) bool {
 
 // VisibleConnectors lists the connectors agent may see, sorted.
 func (e *Engine) VisibleConnectors(agent string) []string {
+	_, r := e.Role(agent)
+	return e.VisibleConnectorsForRole(r)
+}
+
+// VisibleConnectorsForRole lists the connectors role may see, sorted.
+func (e *Engine) VisibleConnectorsForRole(role config.Role) []string {
 	var out []string
-	for name := range e.cfg.Connectors {
-		if e.Visible(agent, name) {
+	for name, cn := range e.cfg.Connectors {
+		if role.Sees(name, cn) {
 			out = append(out, name)
 		}
 	}
@@ -74,9 +81,14 @@ func (e *Engine) VisibleConnectors(agent string) []string {
 	return out
 }
 
-// Tool decides a downstream tool call.
+// Tool decides a downstream tool call for an agent.
 func (e *Engine) Tool(agent, connector, tool string, ann Annotations) Decision {
 	roleName, role := e.Role(agent)
+	return e.ToolForRole(roleName, role, connector, tool, ann)
+}
+
+// ToolForRole decides a downstream tool call for a specific role.
+func (e *Engine) ToolForRole(roleName string, role config.Role, connector, tool string, ann Annotations) Decision {
 	cn, ok := e.cfg.Connectors[connector]
 	if !ok || !role.Sees(connector, cn) {
 		return Decision{Action: config.Deny, Reason: fmt.Sprintf("role %s: connector %s not granted", roleName, connector)}
@@ -85,23 +97,93 @@ func (e *Engine) Tool(agent, connector, tool string, ann Annotations) Decision {
 	class := Classify(cn, tool, ann)
 	key := connector + "/" + tool
 	d := Decision{Class: class, Visible: true}
-	if r, ok := firstRule(role.Rules, key); ok {
-		d.Action = r.Action
-		d.Reason = fmt.Sprintf("role %s: rule %s → %s", roleName, r.Match, r.Action)
+	r, ruled := firstRule(role.Rules, key)
+	if ruled && cn.Template != "" && hasPrefixFold(r.Match, connector+"/") {
+		decideRule(&d, roleName, role, r, true) // names this connector: overrides its template
+	} else if cn.Template != "" {
+		decideTemplate(&d, roleName, role, cn.Template, tool, r, ruled)
 	} else {
-		d.Action = actionOrDeny(role.Classes, string(class))
-		d.Reason = fmt.Sprintf("role %s: class %s → %s", roleName, class, d.Action)
+		decideRule(&d, roleName, role, r, ruled)
 	}
 	e.applyFloors(&d, key)
+	if cn.Template != "" {
+		e.applyTemplateFloors(&d, cn.Template, tool)
+	}
 	return d
+}
+
+// TemplateToolForRole evaluates what a template-level rule (or role class default) does
+// for a tool on templateName, before any per-connector override.
+func (e *Engine) TemplateToolForRole(roleName string, role config.Role, templateName, tool string, class config.Class) Decision {
+	d := Decision{Class: class, Visible: true}
+	// Of the other rules and floors, only wildcards that cover any connector count here. No
+	// connector has this name, so t*/* doesn't match it the way it would "template:".
+	anyKey := "\x00/" + tool
+	r, ruled := firstRule(role.Rules, anyKey)
+	decideTemplate(&d, roleName, role, templateName, tool, r, ruled)
+	e.applyFloors(&d, anyKey)
+	e.applyTemplateFloors(&d, templateName, tool)
+	return d
+}
+
+// decideRule applies rule r, or the class default when none matched.
+func decideRule(d *Decision, roleName string, role config.Role, r config.Rule, ruled bool) {
+	if ruled {
+		d.Action = r.Action
+		d.Reason = fmt.Sprintf("role %s: rule %s → %s", roleName, r.Match, r.Action)
+		return
+	}
+	d.Action = actionOrDeny(role.Classes, string(d.Class))
+	d.Reason = fmt.Sprintf("role %s: class %s → %s", roleName, d.Class, d.Action)
+}
+
+// decideTemplate applies the first rule written for the template. A wildcard rule that
+// matches too (such as */*) can make the result stricter but not laxer, so neither a deny
+// on the template nor one on the wildcard is ever lost to the other.
+func decideTemplate(d *Decision, roleName string, role config.Role, template, tool string, wild config.Rule, ruled bool) {
+	key := "template:" + template + "/" + tool
+	i := slices.IndexFunc(role.Rules, func(r config.Rule) bool { return isTemplateRule(r) && glob.Match(r.Match, key) })
+	if i < 0 {
+		decideRule(d, roleName, role, wild, ruled)
+		return
+	}
+	t := role.Rules[i]
+	d.Action = t.Action
+	d.Reason = fmt.Sprintf("role %s: template %s → %s", roleName, t.Match, t.Action)
+	if ruled {
+		if next := config.Stricter(d.Action, wild.Action); next != d.Action {
+			d.Action = next
+			d.Reason += fmt.Sprintf("; rule %s → %s", wild.Match, wild.Action)
+		}
+	}
+}
+
+func isTemplateRule(r config.Rule) bool { return hasPrefixFold(r.Match, "template:") }
+
+// hasPrefixFold is strings.HasPrefix ignoring case, as glob.Match does.
+func hasPrefixFold(s, prefix string) bool {
+	return strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix))
 }
 
 // Profile decides a profile action ("status", "start", ...). networkExposed is the plan's
 // resolved exposure, not just the config flag, so a --listen 0.0.0.0 argument counts too.
 func (e *Engine) Profile(agent, profile, action string, networkExposed bool) Decision {
 	roleName, role := e.Role(agent)
-	if _, ok := e.cfg.Profiles[profile]; !ok {
+	return e.ProfileForRole(roleName, role, profile, action, networkExposed)
+}
+
+// ProfileForRole decides a profile action for a specific role. If the profile is linked
+// to a connector, the role must also be able to see that connector.
+func (e *Engine) ProfileForRole(roleName string, role config.Role, profile, action string, networkExposed bool) Decision {
+	pr, ok := e.cfg.Profiles[profile]
+	if !ok {
 		return Decision{Action: config.Deny, Reason: fmt.Sprintf("unknown profile %s", profile)}
+	}
+	if pr.Connector != "" {
+		cn, ok := e.cfg.Connectors[pr.Connector]
+		if !ok || !role.Sees(pr.Connector, cn) {
+			return Decision{Action: config.Deny, Visible: false, Reason: fmt.Sprintf("role %s: linked plugin %s not granted", roleName, pr.Connector)}
+		}
 	}
 
 	key := "profile/" + profile + "/" + action
@@ -134,8 +216,17 @@ func profileVisible(role config.Role, profile string) bool {
 	return actionOrDeny(role.Profiles, "status") != config.Deny
 }
 
-func (e *Engine) applyFloors(d *Decision, key string) {
-	for _, f := range e.cfg.Policy.Floors {
+func (e *Engine) applyFloors(d *Decision, key string) { applyFloors(d, e.cfg.Policy.Floors, key) }
+
+// applyTemplateFloors applies only the floors written for a template: t*/* is about
+// connectors whose names start with t, not about every "template:" key.
+func (e *Engine) applyTemplateFloors(d *Decision, template, tool string) {
+	floors := slices.DeleteFunc(slices.Clone(e.cfg.Policy.Floors), func(r config.Rule) bool { return !isTemplateRule(r) })
+	applyFloors(d, floors, "template:"+template+"/"+tool)
+}
+
+func applyFloors(d *Decision, floors []config.Rule, key string) {
+	for _, f := range floors {
 		if !glob.Match(f.Match, key) {
 			continue
 		}

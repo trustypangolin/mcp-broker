@@ -4,7 +4,10 @@
 // Windows paths and connector names are all compared case-insensitively.
 package glob
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Match reports whether s matches pattern.
 func Match(pattern, s string) bool {
@@ -35,4 +38,40 @@ func Match(pattern, s string) bool {
 		pi++
 	}
 	return pi == len(p)
+}
+
+// SamePrefix reports whether pattern treats strings starting with a exactly as it treats
+// strings starting with b, whatever follows: after reading either, the same positions in
+// the pattern are still live. It may say false for an oddly written pattern that happens to
+// be equivalent, never true for one that isn't.
+func SamePrefix(pattern, a, b string) bool {
+	return slices.Equal(after(pattern, a), after(pattern, b))
+}
+
+// after returns which positions in pattern can be reached by reading all of s.
+func after(pattern, s string) []bool {
+	p := []rune(strings.ToLower(pattern))
+	// A star may match nothing, so reaching one also reaches what follows it.
+	reach := func(live []bool, i int) {
+		for ; i < len(p) && p[i] == '*'; i++ {
+			live[i] = true
+		}
+		live[i] = true
+	}
+	live := make([]bool, len(p)+1)
+	reach(live, 0)
+	for _, c := range strings.ToLower(s) {
+		next := make([]bool, len(p)+1)
+		for i, on := range live[:len(p)] {
+			switch {
+			case !on:
+			case p[i] == '*':
+				reach(next, i)
+			case p[i] == '?' || p[i] == c:
+				reach(next, i+1)
+			}
+		}
+		live = next
+	}
+	return live
 }

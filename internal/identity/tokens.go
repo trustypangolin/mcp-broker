@@ -180,6 +180,28 @@ func (s *Store) Revoke(idOrAgent string) (int, error) {
 	return n, s.save(keep)
 }
 
+// RenameAgent updates every token belonging to oldAgent so it belongs to newAgent. It
+// returns how many entries changed.
+func (s *Store) RenameAgent(oldAgent, newAgent string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return 0, err
+	}
+	next := slices.Clone(s.entries)
+	n := 0
+	for i := range next {
+		if next[i].Agent == oldAgent {
+			next[i].Agent = newAgent
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.save(next)
+}
+
 // save writes atomically (temp file + rename) with owner-only permissions.
 func (s *Store) save(entries []TokenEntry) error {
 	data, err := yaml.Marshal(tokenFile{Tokens: entries})

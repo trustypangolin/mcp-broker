@@ -121,3 +121,78 @@ func TestApprovalSettings(t *testing.T) {
 		t.Errorf("check_every beyond the timeout accepted: %d", st)
 	}
 }
+
+func TestGlobalFloors(t *testing.T) {
+	f := newFixture(t, rolesBase+"policy:\n  floors:\n    - match: \"imap/imap_*account*\"\n      action: approve\n")
+	f.signIn()
+
+	st, out := f.do("GET", "/ui/api/floors", nil, nil)
+	floors, _ := out["floors"].([]any)
+	if st != 200 || len(floors) != 1 || floors[0].(map[string]any)["match"] != "imap/imap_*account*" {
+		t.Fatalf("get floors: %d %v", st, out)
+	}
+
+	// Update and add a second floor.
+	st, out = f.do("PUT", "/ui/api/floors", map[string]any{"floors": []config.Rule{
+		{Match: "imap/imap_remove_account", Action: config.Approve},
+		{Match: "*/*delete*", Action: config.Deny},
+	}}, nil)
+	if st != 200 || len(f.b.Config().Policy.Floors) != 2 || f.b.Config().Policy.Floors[1].Action != config.Deny {
+		t.Fatalf("put floors: %d %v (%+v)", st, out, f.b.Config().Policy.Floors)
+	}
+
+	// Invalid patterns or actions are refused.
+	for _, bad := range [][]config.Rule{
+		{{Match: "no-slash", Action: config.Approve}},
+		{{Match: "imap/list", Action: config.Allow}},
+	} {
+		if st, _ := f.do("PUT", "/ui/api/floors", map[string]any{"floors": bad}, nil); st != http.StatusBadRequest {
+			t.Errorf("bad floor %+v: %d, want 400", bad, st)
+		}
+	}
+
+	// Clearing all floors removes the list cleanly.
+	if st, out := f.do("PUT", "/ui/api/floors", map[string]any{"floors": []config.Rule{}}, nil); st != 200 || len(f.b.Config().Policy.Floors) != 0 {
+		t.Fatalf("clear floors: %d %v", st, out)
+	}
+}
+
+func TestAgentAndRoleIcons(t *testing.T) {
+	f := newFixture(t, rolesBase)
+	f.signIn()
+
+	// Role icon can be set without touching connectors/classes, and preserved on subsequent edits.
+	if st, out := f.do("PUT", "/ui/api/roles/owner", map[string]any{"icon": "shield"}, nil); st != 200 {
+		t.Fatalf("set role icon: %d %v", st, out)
+	}
+	if f.b.Config().Roles["owner"].Icon != "shield" {
+		t.Fatalf("role icon = %q", f.b.Config().Roles["owner"].Icon)
+	}
+	if st, _ := f.do("PUT", "/ui/api/roles/owner", map[string]any{"classes": map[string]string{"read": "allow"}}, nil); st != 200 {
+		t.Fatalf("edit role classes: %d", st)
+	}
+	if f.b.Config().Roles["owner"].Icon != "shield" {
+		t.Fatalf("role icon lost on partial save: %q", f.b.Config().Roles["owner"].Icon)
+	}
+	if st, _ := f.do("PUT", "/ui/api/roles/owner", map[string]any{"icon": ""}, nil); st != 200 || f.b.Config().Roles["owner"].Icon != "" {
+		t.Fatalf("clear role icon: %d (%q)", st, f.b.Config().Roles["owner"].Icon)
+	}
+	if st, _ := f.do("PUT", "/ui/api/roles/owner", map[string]any{"icon": "bad icon!"}, nil); st != http.StatusBadRequest {
+		t.Errorf("invalid role icon accepted: %d", st)
+	}
+
+	// Agent icon round-trips through PUT and GET /ui/api/agents.
+	if st, out := f.do("PUT", "/ui/api/agents/desktop", agentForm{Role: "owner", Icon: "gemini", Approvals: []string{"dashboard"}}, nil); st != 200 {
+		t.Fatalf("set agent icon: %d %v", st, out)
+	}
+	if f.b.Config().Agents["desktop"].Icon != "gemini" {
+		t.Fatalf("agent icon = %q", f.b.Config().Agents["desktop"].Icon)
+	}
+	_, list := f.do("GET", "/ui/api/agents", nil, nil)
+	if list["agents"].([]any)[0].(map[string]any)["def"].(map[string]any)["icon"] != "gemini" {
+		t.Errorf("agent list icon missing: %v", list["agents"])
+	}
+	if st, _ := f.do("PUT", "/ui/api/agents/desktop", agentForm{Role: "owner", Icon: "../bad"}, nil); st != http.StatusBadRequest {
+		t.Errorf("invalid agent icon accepted: %d", st)
+	}
+}

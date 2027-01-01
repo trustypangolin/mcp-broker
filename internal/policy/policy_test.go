@@ -289,3 +289,52 @@ func TestBlankActionDenies(t *testing.T) {
 		t.Errorf("profile: %+v", d)
 	}
 }
+
+// A template rule and a wildcard rule combine to the stricter; only a rule naming the
+// connector overrides its template.
+func TestTemplateRulesAndWildcards(t *testing.T) {
+	rule := func(m string, a config.Action) config.Rule { return config.Rule{Match: m, Action: a} }
+	for _, c := range []struct {
+		name       string
+		rules      []config.Rule
+		want, card config.Action
+	}{
+		{"template deny beats wildcard allow", []config.Rule{rule("*/*", config.Allow), rule("template:aws/x", config.Deny)}, config.Deny, config.Deny},
+		{"wildcard deny beats template allow", []config.Rule{rule("template:aws/x", config.Allow), rule("*/*", config.Deny)}, config.Deny, config.Deny},
+		{"template alone", []config.Rule{rule("template:aws/*", config.Allow)}, config.Allow, config.Allow},
+		{"wildcard alone", []config.Rule{rule("*/*", config.Approve)}, config.Approve, config.Approve},
+		{"connector rule overrides template", []config.Rule{rule("aws1/x", config.Allow), rule("template:aws/x", config.Deny)}, config.Allow, config.Deny},
+		{"no rule", nil, config.Deny, config.Deny},
+		{"case is ignored", []config.Rule{rule("*/*", config.Allow), rule("Template:AWS/x", config.Deny)}, config.Deny, config.Deny},
+		{"connector rule in another case", []config.Rule{rule("AWS1/x", config.Allow), rule("template:aws/x", config.Deny)}, config.Allow, config.Deny},
+		{"t* is not every template", []config.Rule{rule("t*/*", config.Deny), rule("template:aws/x", config.Allow)}, config.Allow, config.Allow},
+	} {
+		role := config.Role{Connectors: []string{"*"}, Rules: c.rules}
+		e := New(&config.Config{Connectors: map[string]config.Connector{"aws1": {Template: "aws"}}, Roles: map[string]config.Role{"r": role}})
+		if d := e.ToolForRole("r", role, "aws1", "x", Annotations{}); d.Action != c.want {
+			t.Errorf("%s: call = %s (%s), want %s", c.name, d.Action, d.Reason, c.want)
+		}
+		if d := e.TemplateToolForRole("r", role, "aws", "x", config.Write); d.Action != c.card {
+			t.Errorf("%s: template card = %s (%s), want %s", c.name, d.Action, d.Reason, c.card)
+		}
+	}
+}
+
+func TestTemplateFloors(t *testing.T) {
+	role := config.Role{Connectors: []string{"*"}, Rules: []config.Rule{{Match: "*/*", Action: config.Allow}}}
+	for match, want := range map[string]config.Action{
+		"t*/*":           config.Allow, // connectors named t…, not template keys
+		"*/x":            config.Deny,
+		"template:aws/x": config.Deny,
+		"template:gcp/x": config.Allow,
+	} {
+		e := New(&config.Config{Connectors: map[string]config.Connector{"aws1": {Template: "aws"}},
+			Policy: config.Policy{Floors: []config.Rule{{Match: match, Action: config.Deny}}}})
+		if d := e.ToolForRole("r", role, "aws1", "x", Annotations{}); d.Action != want {
+			t.Errorf("floor %s: call = %s, want %s", match, d.Action, want)
+		}
+		if d := e.TemplateToolForRole("r", role, "aws", "x", config.Write); d.Action != want {
+			t.Errorf("floor %s: template card = %s, want %s", match, d.Action, want)
+		}
+	}
+}

@@ -47,8 +47,9 @@ type TLS struct {
 }
 
 type Dashboard struct {
-	AdminFrom []Prefix `yaml:"admin_from"`
-	TokenFile string   `yaml:"token_file"`
+	AdminFrom  []Prefix `yaml:"admin_from"`
+	TokenFile  string   `yaml:"token_file"`
+	AdminRoles []string `yaml:"admin_roles,omitempty"`
 }
 
 // Approvals sets how long people have to answer and how agents wait for them.
@@ -98,6 +99,7 @@ const (
 // Agent is a caller identity. Its token (in tokens.yaml) selects it; Match must also hold.
 type Agent struct {
 	Role      string    `yaml:"role"`
+	Icon      string    `yaml:"icon"`
 	Match     Match     `yaml:"match"`
 	Approvals []Channel `yaml:"approvals"`
 	// MCP false turns the MCP endpoint (/mcp) off for this agent: it uses the HTTP API
@@ -115,6 +117,7 @@ type Match struct {
 
 // Role decides what an agent sees and what each class of call does.
 type Role struct {
+	Icon       string            `yaml:"icon"`
 	Connectors []string          `yaml:"connectors"`
 	Classes    map[string]Action `yaml:"classes"`
 	Profiles   map[string]Action `yaml:"profiles"`
@@ -123,8 +126,8 @@ type Role struct {
 
 // Rule is a glob on "<connector>/<tool>" or "profile/<name>/<action>" and its action.
 type Rule struct {
-	Match  string `yaml:"match"`
-	Action Action `yaml:"action"`
+	Match  string `json:"match" yaml:"match"`
+	Action Action `json:"action" yaml:"action"`
 }
 
 type Policy struct {
@@ -142,6 +145,10 @@ type Connector struct {
 	// Group is a heading the dashboard files the connector under, and list_connectors lists
 	// it under; it has no effect on policy.
 	Group string `yaml:"group"`
+	// Template optionally links this connector to a shared policy template (e.g. "aws")
+	// so roles can define shared tool rules across every connector using that template,
+	// while still allowing per-connector overrides.
+	Template string `yaml:"template"`
 	// Aliases are other names people use for what the connector reaches (an account
 	// number, a site's name), shown to agents so a request can be matched to it. They have
 	// no effect on policy.
@@ -217,7 +224,10 @@ func (c Connector) OAuthSettings() (o *OAuth, implicit bool) {
 type Profile struct {
 	Description string `yaml:"description"`
 	// Group is a heading the dashboard files the profile under.
-	Group       string            `yaml:"group"`
+	Group string `yaml:"group"`
+	// Connector optionally links this profile to a plugin/connector (e.g. comfy).
+	// When set, only roles that can see the linked connector can see this profile.
+	Connector   string            `yaml:"connector"`
 	Cwd         string            `yaml:"cwd"`
 	Command     string            `yaml:"command"`
 	Args        []string          `yaml:"args"`

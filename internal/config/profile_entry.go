@@ -13,6 +13,7 @@ import (
 type ProfileEntry struct {
 	Description    string            `json:"description" yaml:"description,omitempty"`
 	Group          string            `json:"group" yaml:"group,omitempty"`
+	Connector      string            `json:"connector" yaml:"connector,omitempty"`
 	Cwd            string            `json:"cwd" yaml:"cwd,omitempty"`
 	Command        string            `json:"command" yaml:"command,omitempty"`
 	Args           []string          `json:"args" yaml:"args,omitempty"`

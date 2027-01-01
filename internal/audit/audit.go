@@ -39,8 +39,8 @@ type Event struct {
 	Kind   string    `json:"kind"`
 	Agent  string    `json:"agent,omitempty"`
 	Source string    `json:"source,omitempty"` // remote address
-	// Actor is the person behind an admin action. Empty until people sign in individually:
-	// today everyone uses the one admin token.
+	// Actor is the agent whose token signed in to the dashboard for an admin action. Empty
+	// for the admin token, which everyone shares.
 	Actor      string `json:"actor,omitempty"`
 	ClientName string `json:"client_name,omitempty"`
 	Connector  string `json:"connector,omitempty"`

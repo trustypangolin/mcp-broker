@@ -319,6 +319,7 @@ type connectorInfo struct {
 	Description string   `json:"description"`
 	Aliases     []string `json:"aliases,omitempty"`
 	Loaded      bool     `json:"loaded"`
+	Profiles    []string `json:"profiles,omitempty"`
 }
 
 type groupInfo struct {
@@ -334,10 +335,18 @@ func (g *Gateway) listConnectors(_ context.Context, req *mcp.CallToolRequest) (*
 	cfg := g.st().cfg
 	ungrouped := []connectorInfo{}
 	byGroup := map[string][]connectorInfo{}
+	linkedProfiles := map[string][]string{}
+	if g.opts.Supervisor != nil {
+		for _, pName := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+			if c := cfg.Profiles[pName].Connector; c != "" && g.profileVisible(id.Agent, pName) {
+				linkedProfiles[c] = append(linkedProfiles[c], pName)
+			}
+		}
+	}
 	for _, name := range g.st().pol.VisibleConnectors(id.Agent) {
 		d, _ := g.conn(name, id.Agent)
 		cn := cfg.Connectors[name]
-		info := connectorInfo{Name: name, Description: g.AgentDescription(name), Aliases: cn.Aliases, Loaded: d.loaded()}
+		info := connectorInfo{Name: name, Description: g.AgentDescription(name), Aliases: cn.Aliases, Loaded: d.loaded(), Profiles: linkedProfiles[name]}
 		if grp := strings.TrimSpace(cn.Group); grp != "" {
 			byGroup[grp] = append(byGroup[grp], info)
 		} else {

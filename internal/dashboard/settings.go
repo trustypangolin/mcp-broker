@@ -28,11 +28,20 @@ import (
 // the raw editor still does; the forms keep names usable in URLs and file names.
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
+// validIcon matches optional dashboard icon keys (empty means auto-detect).
+var validIcon = regexp.MustCompile(`^[a-z0-9_-]{0,32}$`)
+
+type linkedProfile struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
 type connectorView struct {
 	Name      string                `json:"name"`
 	Def       config.ConnectorEntry `json:"def"`
 	Instances []gateway.Connector   `json:"instances"`
 	VisibleTo []string              `json:"visible_to"`
+	Profiles  []linkedProfile       `json:"profiles,omitempty"`
 	Issues    []string              `json:"issues,omitempty"`
 	// AgentDescription is what list_connectors tells agents; NeedsDescription says it was
 	// made up because broker.yaml has none (or an import's placeholder).
@@ -54,9 +63,21 @@ func (d *Dashboard) listConnectors(w http.ResponseWriter, _ *http.Request) {
 			issues[name] = append(issues[name], i.String())
 		}
 	}
+	profState := map[string]string{}
+	if sup := d.b.Supervisor(); sup != nil {
+		for _, ps := range sup.List() {
+			profState[ps.Profile] = string(ps.State)
+		}
+	}
+	linkedProfs := map[string][]linkedProfile{}
+	for _, pName := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		if c := cfg.Profiles[pName].Connector; c != "" {
+			linkedProfs[c] = append(linkedProfs[c], linkedProfile{Name: pName, State: profState[pName]})
+		}
+	}
 	out := []connectorView{}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Connectors)) {
-		v := connectorView{Name: name, Def: cfg.Connectors[name].Entry(), Instances: []gateway.Connector{}, VisibleTo: []string{}, Issues: issues[name],
+		v := connectorView{Name: name, Def: cfg.Connectors[name].Entry(), Instances: []gateway.Connector{}, VisibleTo: []string{}, Profiles: linkedProfs[name], Issues: issues[name],
 			AgentDescription: d.b.AgentDescription(name), NeedsDescription: cfg.Connectors[name].NeedsDescription()}
 		if slices.ContainsFunc(cfg.Connectors[name].Args, func(a string) bool { return strings.HasPrefix(a, "mcp-proxy-for-aws") }) {
 			v.AWSProfile = awsProfileOf(cfg.Connectors[name])
@@ -164,6 +185,11 @@ func (d *Dashboard) putConnector(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "set either a command (local server) or a URL (remote server)")
 		return
 	}
+	f.Template = strings.TrimSpace(f.Template)
+	if f.Template != "" && !validName.MatchString(f.Template) {
+		jsonError(w, http.StatusBadRequest, "template names are letters, digits, '.', '_' and '-'")
+		return
+	}
 	cfg := d.b.Config()
 	// ?new=1 is the add and duplicate forms: never replace an existing entry.
 	if _, exists := cfg.Connectors[name]; exists && r.URL.Query().Get("new") != "" {
@@ -261,6 +287,50 @@ func (d *Dashboard) setGroup(w http.ResponseWriter, r *http.Request) {
 	d.write(w, cfg.Path, out, config.Hash(data))
 }
 
+// setTemplate assigns (or, empty, clears) the policy template on one or more connectors.
+func (d *Dashboard) setTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Names    []string `json:"names"`
+		Template string   `json:"template"`
+	}
+	if err := decode(r, &body); err != nil {
+		jsonError(w, http.StatusBadRequest, "bad body: "+err.Error())
+		return
+	}
+	body.Template = strings.TrimSpace(body.Template)
+	if body.Template != "" && !validName.MatchString(body.Template) {
+		jsonError(w, http.StatusBadRequest, "template names are letters, digits, '.', '_' and '-'")
+		return
+	}
+	if len(body.Names) == 0 {
+		jsonError(w, http.StatusBadRequest, "pick at least one plugin")
+		return
+	}
+	cfg := d.b.Config()
+	for _, n := range body.Names {
+		if _, ok := cfg.Connectors[n]; !ok {
+			jsonError(w, http.StatusNotFound, "no such plugin: "+n)
+			return
+		}
+	}
+	n := server.NoteAdmin(r)
+	n.Target, n.Detail = body.Template, strings.Join(body.Names, ", ")
+	if body.Template == "" {
+		n.Action = "template.unset"
+	}
+	data, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out, err := config.SetFields(data, "connectors", body.Names, "template", body.Template)
+	if err != nil {
+		jsonError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	d.write(w, cfg.Path, out, config.Hash(data))
+}
+
 // moveGroupDescription follows a rename: when every member of group from moved, its
 // description goes to group to (dropped when ungrouping, kept when to already has one).
 func moveGroupDescription(cfg *config.Config, data []byte, from, to string, moved []string) ([]byte, error) {
@@ -286,6 +356,7 @@ func moveGroupDescription(cfg *config.Config, data []byte, from, to string, move
 // agentForm is an agent as the form edits it.
 type agentForm struct {
 	Role      string         `json:"role" yaml:"role"`
+	Icon      string         `json:"icon,omitempty" yaml:"icon,omitempty"`
 	Match     agentMatchForm `json:"match" yaml:"match,omitempty"`
 	Approvals []string       `json:"approvals" yaml:"approvals,omitempty,flow"`
 	// MCP mirrors config.Agent.MCP, or a dashboard save would drop a hand-written mcp: false.
@@ -314,6 +385,7 @@ type agentView struct {
 
 type roleView struct {
 	Name       string                   `json:"name"`
+	Icon       string                   `json:"icon,omitempty"`
 	Connectors []string                 `json:"connectors"`
 	Classes    map[string]config.Action `json:"classes"`
 	Rules      []config.Rule            `json:"rules,omitempty"`
@@ -327,7 +399,7 @@ func (d *Dashboard) listAgents(w http.ResponseWriter, _ *http.Request) {
 	out := []agentView{}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {
 		a := cfg.Agents[name]
-		v := agentView{Name: name, Def: agentForm{Role: a.Role, MCP: a.MCP}, Visible: pol.VisibleConnectors(name), Tokens: []tokenView{}}
+		v := agentView{Name: name, Def: agentForm{Role: a.Role, Icon: a.Icon, MCP: a.MCP}, Visible: pol.VisibleConnectors(name), Tokens: []tokenView{}}
 		if v.Visible == nil {
 			v.Visible = []string{} // a fresh config has no connectors; the page reads .length
 		}
@@ -352,7 +424,7 @@ func (d *Dashboard) listAgents(w http.ResponseWriter, _ *http.Request) {
 	roles := []roleView{}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Roles)) {
 		r := cfg.Roles[name]
-		rv := roleView{Name: name, Connectors: r.Connectors, Classes: r.Classes, Rules: r.Rules}
+		rv := roleView{Name: name, Icon: r.Icon, Connectors: r.Connectors, Classes: r.Classes, Rules: r.Rules}
 		if rv.Connectors == nil {
 			rv.Connectors = []string{}
 		}
@@ -380,6 +452,11 @@ func (d *Dashboard) putAgent(w http.ResponseWriter, r *http.Request) {
 	var f agentForm
 	if err := decode(r, &f); err != nil {
 		jsonError(w, http.StatusBadRequest, "bad body: "+err.Error())
+		return
+	}
+	f.Icon = strings.TrimSpace(f.Icon)
+	if !validIcon.MatchString(f.Icon) {
+		jsonError(w, http.StatusBadRequest, "invalid icon name")
 		return
 	}
 	d.apply(w, "agents", name, f)

@@ -212,3 +212,181 @@ func TestClientConfig(t *testing.T) {
 		t.Fatalf("harnesses = %v", out)
 	}
 }
+
+func TestToolTreeByRole(t *testing.T) {
+	f := newFixture(t, treeBase)
+	f.b.tools = map[string]gateway.ToolList{
+		"aws":  {Tools: []gateway.ToolMeta{{Name: "run_script"}, {Name: "list_regions"}}},
+		"fake": {Tools: []gateway.ToolMeta{{Name: "get_echo"}}},
+	}
+	os.WriteFile(filepath.Join(filepath.Dir(f.b.path), "audit.jsonl"), []byte(
+		`{"ts":"2026-11-04T01:00:00Z","kind":"tool_call","agent":"desktop","connector":"aws","tool":"run_script","decision":"approve","detail":"approved"}
+{"ts":"2026-11-04T03:00:00Z","kind":"tool_call","agent":"code","connector":"aws","tool":"run_script","decision":"approve","detail":"approved"}
+`), 0o600)
+	f.signIn()
+
+	st, out := f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	if st != 200 || out["role"] != "owner" {
+		t.Fatalf("tree by role: %d %v", st, out)
+	}
+	// History combines every agent using the role (desktop + code).
+	rs := toolsOf(t, out, "aws")["run_script"]
+	if rs["asked"] != float64(2) || rs["approved"] != float64(2) {
+		t.Fatalf("owner run_script history = %v", rs)
+	}
+	// A role with no agents (anonymous) still returns cleanly with empty connectors.
+	st, out = f.do("GET", "/ui/api/tree?role=anonymous", nil, nil)
+	if st != 200 || out["role"] != "anonymous" || len(out["connectors"].([]any)) != 0 {
+		t.Fatalf("anonymous tree: %d %v", st, out)
+	}
+}
+
+func TestProfilePluginLinkAndPolicies(t *testing.T) {
+	f := newFixture(t, `agents:
+  desktop: {role: owner}
+  lan: {role: viewer}
+roles:
+  owner:
+    connectors: ["*"]
+    classes: {read: allow}
+    profiles: {status: allow, logs: allow, start: approve, stop: allow}
+  viewer:
+    connectors: ["fake"]
+    classes: {read: allow}
+    profiles: {status: allow}
+connectors:
+  comfy: {command: comfy-mcp.exe}
+  fake: {command: fake.exe}
+profiles:
+  comfy-main:
+    command: python.exe
+    connector: comfy
+audit: {path: audit.jsonl}
+`)
+	f.signIn()
+
+	// viewer cannot see comfy, so comfy-main is blocked by plugin even with profiles.status: allow.
+	st, out := f.do("GET", "/ui/api/tree?role=viewer", nil, nil)
+	if st != 200 {
+		t.Fatalf("viewer tree: %d %v", st, out)
+	}
+	vp := out["profiles"].([]any)[0].(map[string]any)
+	if vp["visible"] != false || vp["blocked_by_plugin"] != true {
+		t.Fatalf("viewer linked profile = %v", vp)
+	}
+	if st, _ := f.do("POST", "/ui/api/roles/viewer/profile", map[string]any{"profile": "comfy-main", "visible": true}, nil); st != http.StatusConflict {
+		t.Errorf("enabling blocked profile on viewer: %d, want 409", st)
+	}
+
+	// owner sees comfy-main, can hide and re-show it, and set per-action rules.
+	_, out = f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	op := out["profiles"].([]any)[0].(map[string]any)
+	if op["visible"] != true || op["blocked_by_plugin"] != nil {
+		t.Fatalf("owner linked profile = %v", op)
+	}
+	if st, _ := f.do("POST", "/ui/api/roles/owner/profile", map[string]any{"profile": "comfy-main", "visible": false}, nil); st != 200 {
+		t.Fatalf("hide profile: %d", st)
+	}
+	_, out = f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	if out["profiles"].([]any)[0].(map[string]any)["visible"] != false {
+		t.Fatalf("profile still visible after hide")
+	}
+	if st, _ := f.do("POST", "/ui/api/roles/owner/profile", map[string]any{"profile": "comfy-main", "visible": true}, nil); st != 200 {
+		t.Fatalf("re-show profile: %d", st)
+	}
+	if st, out := f.do("POST", "/ui/api/rules", map[string]any{"role": "owner", "profile": "comfy-main", "tool": "start", "action": "allow"}, nil); st != 200 {
+		t.Fatalf("set profile action rule: %d %v", st, out)
+	}
+	_, out = f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	actions := out["profiles"].([]any)[0].(map[string]any)["actions"].([]any)
+	var startAct map[string]any
+	for _, a := range actions {
+		if m := a.(map[string]any); m["name"] == "start" {
+			startAct = m
+		}
+	}
+	if startAct["action"] != "allow" || startAct["rule"] != "allow" {
+		t.Fatalf("start action after rule = %v", startAct)
+	}
+
+	// Renaming connector comfy -> comfyui updates the profile link automatically.
+	if st, out := f.do("POST", "/ui/api/connectors/comfy/rename", map[string]string{"name": "comfyui"}, nil); st != 200 {
+		t.Fatalf("rename comfy: %d %v", st, out)
+	}
+	if got := f.b.Config().Profiles["comfy-main"].Connector; got != "comfyui" {
+		t.Fatalf("profile connector after rename = %q, want comfyui", got)
+	}
+}
+
+func TestTemplatePolicies(t *testing.T) {
+	f := newFixture(t, `agents:
+  desktop: {role: owner}
+roles:
+  owner:
+    connectors: ["*"]
+    classes: {read: allow, write: approve, exec: approve}
+connectors:
+  aws-shared: {command: aws.exe, group: AWS}
+  aws-admin: {command: aws.exe, group: AWS}
+  other: {command: other.exe}
+audit: {path: audit.jsonl}
+`)
+	f.b.tools = map[string]gateway.ToolList{
+		"aws-shared": {Tools: []gateway.ToolMeta{{Name: "run_script"}, {Name: "list_regions"}}},
+		"aws-admin":  {Tools: []gateway.ToolMeta{{Name: "run_script"}, {Name: "list_regions"}}},
+		"other":      {Tools: []gateway.ToolMeta{{Name: "run_script"}}},
+	}
+	f.signIn()
+
+	// Assign template "aws" to both AWS connectors via POST /ui/api/templates.
+	if st, out := f.do("POST", "/ui/api/templates", map[string]any{
+		"names":    []string{"aws-shared", "aws-admin"},
+		"template": "aws",
+	}, nil); st != 200 {
+		t.Fatalf("set template: %d %v", st, out)
+	}
+
+	// GET /ui/api/tree?role=owner returns the "aws" template with the union of tools.
+	st, out := f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	if st != 200 {
+		t.Fatalf("tree: %d %v", st, out)
+	}
+	tmpls, _ := out["templates"].([]any)
+	if len(tmpls) != 1 || tmpls[0].(map[string]any)["name"] != "aws" {
+		t.Fatalf("templates = %v", out["templates"])
+	}
+	if connectorOf(out, "aws-shared")["template"] != "aws" || connectorOf(out, "aws-admin")["template"] != "aws" {
+		t.Fatalf("connectors missing template: %v", out["connectors"])
+	}
+
+	// Setting template:aws/run_script -> allow applies to both aws-shared and aws-admin, not other.
+	if st, out := f.do("POST", "/ui/api/rules", map[string]any{
+		"role": "owner", "template": "aws", "tool": "run_script", "action": "allow",
+	}, nil); st != 200 {
+		t.Fatalf("set template rule: %d %v", st, out)
+	}
+	_, out = f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	if got := toolsOf(t, out, "aws-shared")["run_script"]["action"]; got != "allow" {
+		t.Fatalf("aws-shared run_script = %v, want allow", got)
+	}
+	if got := toolsOf(t, out, "aws-admin")["run_script"]["action"]; got != "allow" {
+		t.Fatalf("aws-admin run_script = %v, want allow", got)
+	}
+	if got := toolsOf(t, out, "other")["run_script"]["action"]; got != "approve" {
+		t.Fatalf("other run_script = %v, want approve", got)
+	}
+
+	// A per-plugin rule on aws-admin overrides the template rule for aws-admin only.
+	if st, out := f.do("POST", "/ui/api/rules", map[string]any{
+		"role": "owner", "connector": "aws-admin", "tool": "run_script", "action": "deny",
+	}, nil); st != 200 {
+		t.Fatalf("set connector override: %d %v", st, out)
+	}
+	_, out = f.do("GET", "/ui/api/tree?role=owner", nil, nil)
+	if got := toolsOf(t, out, "aws-admin")["run_script"]["action"]; got != "deny" {
+		t.Fatalf("aws-admin run_script after override = %v, want deny", got)
+	}
+	if got := toolsOf(t, out, "aws-shared")["run_script"]["action"]; got != "allow" {
+		t.Fatalf("aws-shared run_script after aws-admin override = %v, want allow", got)
+	}
+}

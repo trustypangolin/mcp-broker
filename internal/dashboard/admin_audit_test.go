@@ -88,16 +88,40 @@ func TestAdminActionsAudited(t *testing.T) {
 		detail       string // substring of detail, if set
 	}{
 		{"PUT", "/ui/api/agents/lan", func() any { return agentForm{Role: "coder"} }, "agent.put", "lan", "ok", ""},
+		{"POST", "/ui/api/agents/lan/rename", func() any { return map[string]string{"name": "lan2"} }, "agent.rename", "lan", "ok", "lan → lan2"},
+		{"POST", "/ui/api/agents/lan2/rename", func() any { return map[string]string{"name": "lan"} }, "agent.rename", "lan2", "ok", "lan2 → lan"},
 		{"POST", "/ui/api/agents/lan/tokens", func() any { return map[string]any{} }, "token.create", "lan", "ok", "token "},
 		{"DELETE", "/ui/api/tokens/{token}", nil, "token.revoke", "{token}", "ok", "agent lan"},
 		{"PUT", "/ui/api/roles/fresh?new=1", func() any { return map[string]any{"visible": []string{"fake"}} }, "role.put", "fresh", "ok", ""},
-		{"DELETE", "/ui/api/roles/fresh", nil, "role.delete", "fresh", "ok", ""},
+		{"POST", "/ui/api/roles/fresh/rename", func() any { return map[string]string{"name": "fresh2"} }, "role.rename", "fresh", "ok", "fresh → fresh2"},
+		{"POST", "/ui/api/roles/fresh2/profile", func() any { return map[string]any{"profile": "app", "visible": true} }, "role.profile", "fresh2", "ok", "app → visible"},
+		{"DELETE", "/ui/api/roles/fresh2", nil, "role.delete", "fresh2", "ok", ""},
+		{"PUT", "/ui/api/floors", func() any {
+			return map[string]any{"floors": []config.Rule{{Match: "fake/delete_*", Action: config.Approve}}}
+		}, "policy.floors", "", "ok", "1 floor"},
+		{"PUT", "/ui/api/auth/admin-roles", func() any {
+			return map[string]any{"admin_roles": []string{"coder"}}
+		}, "policy.admin_roles", "", "ok", "coder"},
+		{"PUT", "/ui/api/auth/server", func() any {
+			return map[string]any{"listen": "127.0.0.1:8765", "allowed_sources": []string{"127.0.0.0/8", "::1/128"}, "firewall_profile": "private"}
+		}, "auth.server", "", "ok", "listen=127.0.0.1:8765"},
+		{"PUT", "/ui/api/auth/dashboard", func() any {
+			return map[string]any{"admin_from": []string{"127.0.0.0/8", "::1/128"}}
+		}, "auth.dashboard", "", "ok", "2 admin_from"},
 		{"PUT", "/ui/api/settings/approvals", func() any { return approvalSettings{Timeout: 300, Wait: 50, CheckEvery: 20} }, "settings.approvals", "", "ok", ""},
 		{"PUT", "/ui/api/connectors/fake-2?new=1", func() any { return config.ConnectorEntry{Command: "other.exe"} }, "connector.put", "fake-2", "ok", ""},
+		{"POST", "/ui/api/connectors/fake-2/rename", func() any { return map[string]string{"name": "fake-3"} }, "connector.rename", "fake-2", "ok", "fake-2 → fake-3"},
+		{"POST", "/ui/api/connectors/fake-3/rename", func() any { return map[string]string{"name": "fake-2"} }, "connector.rename", "fake-3", "ok", "fake-3 → fake-2"},
 		{"POST", "/ui/api/groups", func() any {
 			return map[string]any{"section": "connectors", "names": []string{"fake"}, "group": "Fakes"}
 		}, "group.set", "Fakes", "ok", "fake"},
 		{"PUT", "/ui/api/groups/Fakes", func() any { return map[string]any{"description": "x"} }, "group.describe", "Fakes", "ok", ""},
+		{"POST", "/ui/api/templates", func() any {
+			return map[string]any{"names": []string{"fake"}, "template": "fakes"}
+		}, "template.set", "fakes", "ok", "fake"},
+		{"POST", "/ui/api/rules", func() any {
+			return map[string]any{"role": "coder", "template": "fakes", "tool": "get_echo", "action": "deny"}
+		}, "rule.set", "coder", "ok", "template:fakes/get_echo → deny"},
 		{"POST", "/ui/api/rules", func() any {
 			return map[string]any{"role": "coder", "connector": "fake", "tool": "get_echo", "action": "deny"}
 		}, "rule.set", "coder", "ok", "fake/get_echo → deny"},
