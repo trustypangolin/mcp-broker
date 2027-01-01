@@ -479,18 +479,19 @@ mcp-broker client-config claude-code --agent wsl --wsl   # Claude Code inside WS
 
 ## Known limits
 
-These are true of the current release (v1.4.1).
+These are true of the current release (v1.5.0).
 
 - **No TLS unless you set it up.** With LAN access on and no `server.tls` certificate,
   agent tokens and the dashboard sign-in cross the network unencrypted. Use it on a network
   you trust, or put certificates in `server.tls`.
-- **One admin token, no user accounts.** Everyone who signs in to the dashboard uses the
-  same admin token. Settings pages are limited to `dashboard.admin_from` (this PC by
+- **One admin token, no user accounts.** People who sign in to the dashboard share one
+  admin token. Agents whose role is in `dashboard.admin_roles` (none by default) can also
+  sign in with their own token, and the audit log names them. Settings pages are limited to `dashboard.admin_from` (this PC by
   default); approvals can be answered from any allowed address. The audit log records the
   channel that answered an approval (tray, dashboard, the app), not a person.
 - **Settings changes are audited without a name.** Each change from the dashboard, the
   admin API, the command line or the tray menu writes an `admin` line with the action,
-  target, channel and source address, but not a person, since everyone uses the one admin
+  target, channel and source address, but not a person, since people share the one admin
   token. Hand edits to `broker.yaml` show only as a reload.
 - **The audit log grows without limit** and is not rotated. If it cannot be written, the
   broker refuses agents' tool calls and profile actions, and settings changes, until it
